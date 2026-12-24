@@ -17,6 +17,7 @@ import (
 	_ "github.com/mertbahardogan/escope/cmd/system"
 	_ "github.com/mertbahardogan/escope/cmd/termvectors"
 	_ "github.com/mertbahardogan/escope/cmd/upgrade"
+	_ "github.com/mertbahardogan/escope/cmd/web"
 )
 
 func main() {

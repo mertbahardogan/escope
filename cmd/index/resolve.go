@@ -17,7 +17,6 @@ func resolveIndexName(flagValue string) string {
 	return ""
 }
 
-func printIndexNameRequired() {
-	fmt.Println("Error: no index specified.")
-	fmt.Println("Use --name <index-or-alias>, or select once with: escope index use <index-or-alias>")
+func indexNameRequired() error {
+	return fmt.Errorf("no index specified. Use --name <index-or-alias> or escope index use <index-or-alias>")
 }

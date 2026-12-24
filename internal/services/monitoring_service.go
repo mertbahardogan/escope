@@ -3,15 +3,15 @@ package services
 import (
 	"context"
 	"fmt"
+	"time"
+
 	"github.com/mertbahardogan/escope/internal/constants"
-	"github.com/mertbahardogan/escope/internal/interfaces"
 	"github.com/mertbahardogan/escope/internal/models"
 	"github.com/mertbahardogan/escope/internal/util"
-	"time"
 )
 
 type MonitoringService struct {
-	client interfaces.ElasticClient
+	checks CheckService
 }
 
 type MonitoringResult struct {
@@ -36,14 +36,18 @@ type MonitoringIssue struct {
 	LastSeen    time.Time
 }
 
-func NewMonitoringService(client interfaces.ElasticClient) *MonitoringService {
+func NewMonitoringService(checks CheckService) *MonitoringService {
 	return &MonitoringService{
-		client: client,
+		checks: checks,
 	}
 }
 
 func (s *MonitoringService) MonitorCluster(ctx context.Context, duration time.Duration,
-	interval time.Duration) (*MonitoringResult, error) {
+	interval time.Duration,
+) (*MonitoringResult, error) {
+	if duration <= 0 || interval <= 0 {
+		return nil, fmt.Errorf("monitoring duration and interval must be positive")
+	}
 	if interval > duration {
 		interval = duration / constants.DefaultInterval
 		if interval < time.Duration(constants.MinInterval)*time.Second {
@@ -57,56 +61,76 @@ func (s *MonitoringService) MonitorCluster(ctx context.Context, duration time.Du
 		SampleCount: 0,
 	}
 
-	checkService := NewCheckService(s.client)
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	endTime := time.Now().Add(duration)
+	checkService := s.checks
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	sampleCtx, cancel := context.WithTimeout(ctx, duration)
+	defer cancel()
+	endTime, _ := sampleCtx.Deadline()
 
 	fmt.Printf("Starting cluster monitoring for %v (sampling every %v)\n", duration, interval)
 	fmt.Printf("Monitoring will complete at %s\n\n", endTime.Format("15:04:05"))
 
 	for {
 		select {
-		case <-ctx.Done():
-			return result, ctx.Err()
-		case <-ticker.C:
+		case <-sampleCtx.Done():
+			goto monitoringComplete
+		case <-timer.C:
+			timer.Reset(interval)
 			if time.Now().After(endTime) {
 				goto monitoringComplete
 			}
 
-			clusterHealth, err := checkService.GetClusterHealthCheck(ctx)
+			clusterHealth, err := checkService.GetClusterHealthCheck(sampleCtx)
 			if err != nil {
+				if sampleCtx.Err() != nil {
+					goto monitoringComplete
+				}
 				fmt.Printf("Warning: Failed to get cluster health at %s: %v\n", time.Now().Format("15:04:05"), err)
 				continue
 			}
 
-			nodeHealths, err := checkService.GetNodeHealthCheck(ctx)
+			nodeHealths, err := checkService.GetNodeHealthCheck(sampleCtx)
 			if err != nil {
+				if sampleCtx.Err() != nil {
+					goto monitoringComplete
+				}
 				fmt.Printf("Warning: Failed to get node health at %s: %v\n", time.Now().Format("15:04:05"), err)
 				continue
 			}
 
-			shardHealth, err := checkService.GetShardHealthCheck(ctx)
+			shardHealth, err := checkService.GetShardHealthCheck(sampleCtx)
 			if err != nil {
+				if sampleCtx.Err() != nil {
+					goto monitoringComplete
+				}
 				fmt.Printf("Warning: Failed to get shard health at %s: %v\n", time.Now().Format("15:04:05"), err)
 				continue
 			}
 
-			indexHealths, err := checkService.GetIndexHealthCheck(ctx)
+			indexHealths, err := checkService.GetIndexHealthCheck(sampleCtx)
 			if err != nil {
+				if sampleCtx.Err() != nil {
+					goto monitoringComplete
+				}
 				fmt.Printf("Warning: Failed to get index health at %s: %v\n", time.Now().Format("15:04:05"), err)
 				continue
 			}
 
-			resourceUsage, err := checkService.GetResourceUsageCheck(ctx)
+			resourceUsage, err := checkService.GetResourceUsageCheck(sampleCtx)
 			if err != nil {
+				if sampleCtx.Err() != nil {
+					goto monitoringComplete
+				}
 				fmt.Printf("Warning: Failed to get resource usage at %s: %v\n", time.Now().Format("15:04:05"), err)
 				continue
 			}
 
-			performance, err := checkService.GetPerformanceCheck(ctx)
+			performance, err := checkService.GetPerformanceCheck(sampleCtx)
 			if err != nil {
+				if sampleCtx.Err() != nil {
+					goto monitoringComplete
+				}
 				fmt.Printf("Warning: Failed to get performance stats at %s: %v\n", time.Now().Format("15:04:05"), err)
 				continue
 			}
@@ -138,7 +162,9 @@ func (s *MonitoringService) MonitorCluster(ctx context.Context, duration time.Du
 	}
 
 monitoringComplete:
-
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
 	fmt.Printf("\nMonitoring completed. Collected %d samples over %v\n", result.SampleCount, duration)
 
 	s.analyzeTrends(result)
@@ -263,21 +289,24 @@ func (s *MonitoringService) analyzeResourceTrends(result *MonitoringResult) {
 }
 
 func (s *MonitoringService) analyzePerformanceTrends(result *MonitoringResult) {
-	if len(result.PerformanceTrend) == 0 {
+	intervals := len(result.PerformanceTrend) - 1
+	if intervals <= 0 {
 		return
 	}
 	slowIndexSamples := 0
 	totalIndexTime := int64(0)
 	totalIndexCount := int64(0)
 
-	for _, perf := range result.PerformanceTrend {
-		if perf.IndexTotal > 0 {
-			avgIndexTime := float64(perf.IndexTimeInMillis) / float64(perf.IndexTotal)
-			if avgIndexTime > 100 {
+	for i, perf := range result.PerformanceTrend[1:] {
+		prev := result.PerformanceTrend[i]
+		count := perf.IndexTotal - prev.IndexTotal
+		elapsed := perf.IndexTimeInMillis - prev.IndexTimeInMillis
+		if count > 0 && elapsed >= 0 {
+			if float64(elapsed)/float64(count) > constants.SlowIndexMillis {
 				slowIndexSamples++
 			}
-			totalIndexTime += perf.IndexTimeInMillis
-			totalIndexCount += perf.IndexTotal
+			totalIndexTime += elapsed
+			totalIndexCount += count
 		}
 	}
 
@@ -286,8 +315,8 @@ func (s *MonitoringService) analyzePerformanceTrends(result *MonitoringResult) {
 		result.Issues = append(result.Issues, MonitoringIssue{
 			Type:     "Performance",
 			Severity: constants.SeverityWarning,
-			Description: fmt.Sprintf("Slow indexing (>100ms avg) in %d/%d samples, overall avg: %.1fms",
-				slowIndexSamples, result.SampleCount, overallAvgIndexTime),
+			Description: fmt.Sprintf("Slow indexing (>%dms avg) in %d/%d intervals, overall avg: %.1fms",
+				constants.SlowIndexMillis, slowIndexSamples, intervals, overallAvgIndexTime),
 			Occurrences: slowIndexSamples,
 			FirstSeen:   result.PerformanceTrend[0].Timestamp,
 			LastSeen:    result.PerformanceTrend[len(result.PerformanceTrend)-1].Timestamp,
@@ -298,14 +327,16 @@ func (s *MonitoringService) analyzePerformanceTrends(result *MonitoringResult) {
 	totalSearchTime := int64(0)
 	totalSearchCount := int64(0)
 
-	for _, perf := range result.PerformanceTrend {
-		if perf.QueryTotal > 0 {
-			avgSearchTime := float64(perf.QueryTimeInMillis) / float64(perf.QueryTotal)
-			if avgSearchTime > 50 {
+	for i, perf := range result.PerformanceTrend[1:] {
+		prev := result.PerformanceTrend[i]
+		count := perf.QueryTotal - prev.QueryTotal
+		elapsed := perf.QueryTimeInMillis - prev.QueryTimeInMillis
+		if count > 0 && elapsed >= 0 {
+			if float64(elapsed)/float64(count) > constants.SlowQueryMillis {
 				slowSearchSamples++
 			}
-			totalSearchTime += perf.QueryTimeInMillis
-			totalSearchCount += perf.QueryTotal
+			totalSearchTime += elapsed
+			totalSearchCount += count
 		}
 	}
 
@@ -313,9 +344,9 @@ func (s *MonitoringService) analyzePerformanceTrends(result *MonitoringResult) {
 		overallAvgSearchTime := float64(totalSearchTime) / float64(totalSearchCount)
 		result.Issues = append(result.Issues, MonitoringIssue{
 			Type:     "Performance",
-			Severity: "WARNING",
-			Description: fmt.Sprintf("Slow searches (>50ms avg) in %d/%d samples, overall avg: %.1fms",
-				slowSearchSamples, result.SampleCount, overallAvgSearchTime),
+			Severity: constants.SeverityWarning,
+			Description: fmt.Sprintf("Slow searches (>%dms avg) in %d/%d intervals, overall avg: %.1fms",
+				constants.SlowQueryMillis, slowSearchSamples, intervals, overallAvgSearchTime),
 			Occurrences: slowSearchSamples,
 			FirstSeen:   result.PerformanceTrend[0].Timestamp,
 			LastSeen:    result.PerformanceTrend[len(result.PerformanceTrend)-1].Timestamp,
@@ -327,10 +358,11 @@ func (s *MonitoringService) generateRecommendations(result *MonitoringResult) {
 	for _, issue := range result.Issues {
 		switch issue.Type {
 		case "Cluster Status":
-			if issue.Severity == "CRITICAL" {
+			switch issue.Severity {
+			case "CRITICAL":
 				result.Recommendations = append(result.Recommendations,
 					"Investigate cluster RED status immediately - check node failures and shard allocation")
-			} else if issue.Severity == "WARNING" {
+			case "WARNING":
 				result.Recommendations = append(result.Recommendations,
 					"Monitor cluster status - consider rebalancing if YELLOW persists")
 			}

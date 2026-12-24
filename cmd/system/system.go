@@ -1,30 +1,26 @@
 package system
 
 import (
-	"context"
-	"errors"
 	"fmt"
+
 	"github.com/mertbahardogan/escope/internal/connection"
 	"github.com/mertbahardogan/escope/internal/constants"
 	"github.com/mertbahardogan/escope/internal/elastic"
-	"github.com/mertbahardogan/escope/internal/models"
 	"github.com/mertbahardogan/escope/internal/services"
 	"github.com/mertbahardogan/escope/internal/ui"
 	"github.com/mertbahardogan/escope/internal/util"
 	"github.com/spf13/cobra"
 )
 
-type SystemCommand struct {
-	parentCmd   *cobra.Command
-	commandType string
-}
-
 func NewSystemCommand(parentCmd *cobra.Command, commandType string) *cobra.Command {
 	systemCmd := &cobra.Command{
-		Use:   "system",
-		Short: "Show system information (including system indices)",
-		Run: func(cmd *cobra.Command, args []string) {
-			runSystemCommand(commandType)
+		Use:     "system",
+		Short:   "Show system information (including system indices)",
+		Long:    "Show system indices or their shard allocations for the selected connection.",
+		Example: fmt.Sprintf("  escope %s system", commandType),
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runSystemCommand(commandType)
 		},
 	}
 
@@ -32,31 +28,24 @@ func NewSystemCommand(parentCmd *cobra.Command, commandType string) *cobra.Comma
 	return systemCmd
 }
 
-func runSystemCommand(commandType string) {
+func runSystemCommand(commandType string) error {
 	client := elastic.NewClientWrapper(connection.GetClient())
 	systemService := services.NewSystemService(client)
 
 	switch commandType {
 	case "index":
-		runSystemIndex(context.Background(), systemService)
+		return runSystemIndex(systemService)
 	case "shard":
-		runSystemShard(context.Background(), systemService)
+		return runSystemShard(systemService)
 	default:
-		fmt.Printf("System command not implemented for: %s\n", commandType)
+		return fmt.Errorf("unsupported system command %q", commandType)
 	}
 }
 
-func runSystemIndex(ctx context.Context, systemService services.SystemService) {
-	indices, err := util.ExecuteWithTimeout(func() ([]models.IndexInfo, error) {
-		return systemService.GetSystemIndices(ctx)
-	})
+func runSystemIndex(systemService services.SystemService) error {
+	indices, err := util.ExecuteWithTimeout(systemService.GetSystemIndices)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			fmt.Printf("Index info fetch failed: %s\n", constants.MsgTimeoutGeneric)
-		} else {
-			fmt.Printf("Index info fetch failed: %v\n", err)
-		}
-		return
+		return err
 	}
 
 	headers := []string{"Health", "Status", "Docs", "Size", "Primary", "Repl", "Alias", "Index"}
@@ -126,19 +115,13 @@ func runSystemIndex(ctx context.Context, systemService services.SystemService) {
 
 	formatter := ui.NewGenericTableFormatter()
 	fmt.Print(formatter.FormatTable(headers, rows))
+	return nil
 }
 
-func runSystemShard(ctx context.Context, systemService services.SystemService) {
-	shards, err := util.ExecuteWithTimeout(func() ([]models.ShardInfo, error) {
-		return systemService.GetSystemShards(ctx)
-	})
+func runSystemShard(systemService services.SystemService) error {
+	shards, err := util.ExecuteWithTimeout(systemService.GetSystemShards)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			fmt.Printf("Shard info fetch failed: %s\n", constants.MsgTimeoutGeneric)
-		} else {
-			fmt.Printf("Shard info fetch failed: %v\n", err)
-		}
-		return
+		return err
 	}
 
 	headers := []string{"Shard", "Type", "State", "Size", "Node IP", "Index"}
@@ -163,4 +146,5 @@ func runSystemShard(ctx context.Context, systemService services.SystemService) {
 
 	formatter := ui.NewGenericTableFormatter()
 	fmt.Print(formatter.FormatTable(headers, rows))
+	return nil
 }

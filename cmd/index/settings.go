@@ -3,7 +3,6 @@ package index
 import (
 	"context"
 	"fmt"
-	"sort"
 
 	"github.com/mertbahardogan/escope/internal/connection"
 	"github.com/mertbahardogan/escope/internal/elastic"
@@ -17,51 +16,53 @@ import (
 var settingsCmd = &cobra.Command{
 	Use:                "settings",
 	Short:              "Show index settings information",
+	Long:               "Show settings for an index or alias. Omit --name to use the saved selection.",
+	Example:            "  escope index settings --name products",
 	SilenceErrors:      true,
 	DisableSuggestions: true,
 	Args:               cobra.ExactArgs(0),
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		flagName, _ := cmd.Flags().GetString("name")
 		name := resolveIndexName(flagName)
 
 		if name == "" {
-			printIndexNameRequired()
-			fmt.Println("Usage: escope index settings [--name <index-name>]")
-			return
+			return indexNameRequired()
 		}
 
-		runIndexSettings(name)
+		return runIndexSettings(name)
 	},
 }
 
-func runIndexSettings(indexName string) {
+func runIndexSettings(indexName string) error {
 	client := elastic.NewClientWrapper(connection.GetClient())
 	indexService := services.NewIndexService(client)
 
-	settings, err := util.ExecuteWithTimeout(func() ([]models.IndexSettingInfo, error) {
-		return indexService.GetIndexSettings(context.Background(), indexName)
+	settings, err := util.ExecuteWithTimeout(func(ctx context.Context) ([]models.IndexSettingInfo, error) {
+		return indexService.GetIndexSettings(ctx, indexName)
 	})
-	if util.HandleServiceErrorWithReturn(err, "Index settings fetch") {
-		return
+	if err != nil {
+		return err
 	}
 
 	if len(settings) == 0 {
 		fmt.Printf("No settings found for index '%s'\n", indexName)
-		return
+		return nil
 	}
 
-	// Sort settings by key for consistent display
-	sort.Slice(settings, func(i, j int) bool {
-		return settings[i].Key < settings[j].Key
-	})
-
 	headers := []string{"Setting", "Value"}
+	multiple := settings[0].SourceIndex != settings[len(settings)-1].SourceIndex
+	if multiple {
+		headers = append(headers, "Index")
+	}
 	rows := make([][]string, 0, len(settings))
 
 	for _, setting := range settings {
 		row := []string{
 			setting.Key,
 			setting.Value,
+		}
+		if multiple {
+			row = append(row, setting.SourceIndex)
 		}
 		rows = append(rows, row)
 	}
@@ -70,6 +71,7 @@ func runIndexSettings(indexName string) {
 	fmt.Printf("\nIndex: %s\n\n", indexName)
 	fmt.Print(formatter.FormatTable(headers, rows))
 	fmt.Printf("Total: %d settings\n", len(settings))
+	return nil
 }
 
 func init() {

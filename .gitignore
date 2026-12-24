@@ -90,4 +90,5 @@ debug.test
 
 # Local development files
 local/
-dev/ 
+dev/
+node_modules/

@@ -52,11 +52,17 @@ func (n *NodeBreakdown) String() string {
 }
 
 type ClusterStats struct {
-	ClusterName string
-	Status      string
+	CPUReportingNodes            int
+	MaxCPUPercent, AvgCPUPercent float64
+	MaxCPUNode                   string
+	ClusterName                  string
+	Status                       string
 
 	// Node breakdown
 	TotalNodes        int
+	DedicatedMasters  int
+	DataMemoryBytes   int64
+	DataDiskBytes     int64
 	DataNodes         int
 	MasterNodes       int
 	IngestNodes       int

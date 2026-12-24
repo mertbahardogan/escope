@@ -50,13 +50,12 @@ func GetLatestVersion() (string, error) {
 }
 
 // CheckAndUpgrade checks for updates and upgrades if a new version is available
-func CheckAndUpgrade() {
+func CheckAndUpgrade() error {
 	fmt.Println("Checking for updates...")
 
 	latestVersion, err := GetLatestVersion()
 	if err != nil {
-		fmt.Printf("Error checking for updates: %v\n", err)
-		return
+		return fmt.Errorf("checking for updates: %w", err)
 	}
 
 	// Get installed version from config
@@ -69,7 +68,7 @@ func CheckAndUpgrade() {
 	// Check if already up to date
 	if installedNormalized != "" && installedNormalized == latestNormalized {
 		fmt.Printf("Already up to date %s\n", latestVersion)
-		return
+		return nil
 	}
 
 	if installedVersion != "" {
@@ -81,11 +80,8 @@ func CheckAndUpgrade() {
 
 	fmt.Println("Upgrading...")
 
-	if err := runGoInstall(); err != nil {
-		fmt.Printf("Error upgrading: %v\n", err)
-		fmt.Println("\nYou can manually upgrade by running:")
-		fmt.Printf("  go install %s\n", modulePath)
-		return
+	if err := RunGoInstall(); err != nil {
+		return fmt.Errorf("upgrading with go install %s: %w", modulePath, err)
 	}
 
 	// Save installed version to config
@@ -94,6 +90,7 @@ func CheckAndUpgrade() {
 	}
 
 	fmt.Printf("Successfully upgraded to %s\n", latestVersion)
+	return nil
 }
 
 func normalizeVersion(v string) string {
@@ -102,7 +99,7 @@ func normalizeVersion(v string) string {
 	return v
 }
 
-func runGoInstall() error {
+func RunGoInstall() error {
 	cmd := exec.Command("go", "install", modulePath)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

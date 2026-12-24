@@ -15,7 +15,7 @@ var useCmd = &cobra.Command{
 	Args:               cobra.MaximumNArgs(1),
 	SilenceErrors:      true,
 	DisableSuggestions: true,
-	Long: `Stores the index or alias for the current Elasticsearch host so subcommands like
+	Long: `Stores the index or alias in the host config file, keyed by Elasticsearch host URL. Commands like
 mapping, settings, analyzer, exists, and cardinality can omit --name/-n when a default is set.
 
 With no arguments: print the current selection. --clear removes default_index for this host (calculator block, if any, is kept).`,
@@ -24,33 +24,30 @@ With no arguments: print the current selection. --clear removes default_index fo
   escope index use
   escope index use my-index
   escope index use --clear`,
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		if useClear && len(args) > 0 {
-			fmt.Println("Error: do not pass an index name with --clear")
-			return
+			return fmt.Errorf("do not pass an index name with --clear")
 		}
 		if useClear {
 			if err := indexsession.Clear(); err != nil {
-				fmt.Printf("Error: %v\n", err)
-				return
+				return err
 			}
 			fmt.Println("Cleared selected index for this host.")
-			return
+			return nil
 		}
 		if len(args) == 0 {
 			msg, err := indexsession.DescribeCurrent()
 			if err != nil {
-				fmt.Printf("Error: %v\n", err)
-				return
+				return err
 			}
 			fmt.Println(msg)
-			return
+			return nil
 		}
 		if err := indexsession.WriteSelectedIndex(args[0]); err != nil {
-			fmt.Printf("Error: %v\n", err)
-			return
+			return err
 		}
 		fmt.Printf("Selected index for detail commands: %s\n", args[0])
+		return nil
 	},
 }
 

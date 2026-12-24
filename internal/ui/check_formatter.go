@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+
 	"github.com/mertbahardogan/escope/internal/constants"
 	"github.com/mertbahardogan/escope/internal/models"
 )
@@ -62,13 +63,13 @@ func (f *CheckFormatter) FormatCheckReport(
 	// Memory Performance Metrics
 	var memoryItems []string
 	if resourceUsage != nil {
-		memoryItems = append(memoryItems, "Average Memory Usage: "+fmt.Sprintf("%.1f%%", resourceUsage.HeapUsage))
-		memoryItems = append(memoryItems, "Memory Usage Min: "+fmt.Sprintf("%.1f%% - %s", resourceUsage.HeapUsageMin, resourceUsage.HeapUsageMinNode))
-		memoryItems = append(memoryItems, "Memory Usage Max: "+fmt.Sprintf("%.1f%% - %s", resourceUsage.HeapUsageMax, resourceUsage.HeapUsageMaxNode))
+		memoryItems = append(memoryItems, "Average JVM heap usage: "+fmt.Sprintf("%.1f%%", resourceUsage.HeapUsage))
+		memoryItems = append(memoryItems, "JVM heap usage min: "+fmt.Sprintf("%.1f%% - %s", resourceUsage.HeapUsageMin, resourceUsage.HeapUsageMinNode))
+		memoryItems = append(memoryItems, "JVM heap usage max: "+fmt.Sprintf("%.1f%% - %s", resourceUsage.HeapUsageMax, resourceUsage.HeapUsageMaxNode))
 	}
 	if len(memoryItems) > 0 {
 		sections = append(sections, ReportSection{
-			Title: "MEMORY METRICS",
+			Title: "JVM HEAP METRICS",
 			Items: memoryItems,
 		})
 	}
@@ -91,18 +92,16 @@ func (f *CheckFormatter) FormatCheckReport(
 	}
 
 	if len(indicesWithoutAlias) > 0 {
-		var aliasInfoItems []string
+		aliasInfoItems := make([]string, 0, 1+len(indicesWithoutAlias))
 		aliasInfoItems = append(aliasInfoItems, fmt.Sprintf("Total: %d", len(indicesWithoutAlias)))
-		for _, indexName := range indicesWithoutAlias {
-			aliasInfoItems = append(aliasInfoItems, indexName)
-		}
+		aliasInfoItems = append(aliasInfoItems, indicesWithoutAlias...)
 		sections = append(sections, ReportSection{
 			Title: "INDICES WITHOUT ALIAS",
 			Items: aliasInfoItems,
 		})
 	}
 
-	recommendations := f.getCategorizedRecommendations(clusterHealth, shardHealth, shardWarnings, indexHealths, nodeHealths, resourceUsage, segmentWarnings, scaleWarnings)
+	recommendations := f.getCategorizedRecommendations(clusterHealth, shardWarnings, indexHealths, nodeHealths, resourceUsage, segmentWarnings)
 
 	if len(recommendations["SHARD"]) > 0 {
 		sections = append(sections, ReportSection{
@@ -147,11 +146,11 @@ func (f *CheckFormatter) FormatCheckReport(
 func (f *CheckFormatter) getCriticalIssues(clusterHealth *models.ClusterInfo, shardHealth *models.ShardHealth, shardWarnings *models.ShardWarnings, resourceUsage *models.ResourceUsage) []string {
 	var issues []string
 
-	if clusterHealth.UnassignedShards > 0 {
+	if clusterHealth.UnassignedShards > 0 && (shardWarnings == nil || shardWarnings.UnassignedShards == 0) {
 		issues = append(issues, fmt.Sprintf("Unassigned Shards: %d", clusterHealth.UnassignedShards))
 	}
 
-	if shardHealth.UnassignedShards > 0 {
+	if shardHealth != nil && shardHealth.UnassignedShards > 0 && clusterHealth.UnassignedShards == 0 && (shardWarnings == nil || shardWarnings.UnassignedShards == 0) {
 		issues = append(issues, fmt.Sprintf("Unassigned Shards: %d", shardHealth.UnassignedShards))
 	}
 
@@ -181,15 +180,15 @@ func (f *CheckFormatter) getCriticalIssues(clusterHealth *models.ClusterInfo, sh
 func (f *CheckFormatter) getWarningIssues(clusterHealth *models.ClusterInfo, shardHealth *models.ShardHealth, shardWarnings *models.ShardWarnings, indexHealths []models.IndexHealth, nodeHealths []models.CheckNodeHealth, resourceUsage *models.ResourceUsage, segmentWarnings *models.SegmentWarnings, scaleWarnings *models.ScaleWarnings) []string {
 	var issues []string
 
-	if clusterHealth.RelocatingShards > 0 {
+	if clusterHealth.RelocatingShards > 0 && (shardWarnings == nil || shardWarnings.RelocatingShards == 0) {
 		issues = append(issues, fmt.Sprintf("Relocating Shards: %d", clusterHealth.RelocatingShards))
 	}
 
-	if clusterHealth.InitializingShards > 0 {
+	if clusterHealth.InitializingShards > 0 && (shardWarnings == nil || shardWarnings.InitializingShards == 0) {
 		issues = append(issues, fmt.Sprintf("Initializing Shards: %d", clusterHealth.InitializingShards))
 	}
 
-	if shardHealth.RelocatingShards > 0 {
+	if shardHealth != nil && shardHealth.RelocatingShards > 0 && clusterHealth.RelocatingShards == 0 && (shardWarnings == nil || shardWarnings.RelocatingShards == 0) {
 		issues = append(issues, fmt.Sprintf("Relocating Shards: %d", shardHealth.RelocatingShards))
 	}
 
@@ -238,7 +237,7 @@ func (f *CheckFormatter) getWarningIssues(clusterHealth *models.ClusterInfo, sha
 			issues = append(issues, fmt.Sprintf("High Segment Count: %d indices with high segment counts (threshold varies by cluster size)", segmentWarnings.HighSegmentIndices))
 		}
 		if segmentWarnings.SmallSegmentIndices > 0 {
-			issues = append(issues, fmt.Sprintf("Small Segments: %d indices with avg segment size <1MB", segmentWarnings.SmallSegmentIndices))
+			issues = append(issues, fmt.Sprintf("Small Segments: %d indices with estimated average segment size <1 MiB", segmentWarnings.SmallSegmentIndices))
 		}
 	}
 
@@ -249,14 +248,14 @@ func (f *CheckFormatter) getWarningIssues(clusterHealth *models.ClusterInfo, sha
 	return issues
 }
 
-func (f *CheckFormatter) getCategorizedRecommendations(clusterHealth *models.ClusterInfo, shardHealth *models.ShardHealth, shardWarnings *models.ShardWarnings, indexHealths []models.IndexHealth, nodeHealths []models.CheckNodeHealth, resourceUsage *models.ResourceUsage, segmentWarnings *models.SegmentWarnings, scaleWarnings *models.ScaleWarnings) map[string][]string {
+func (f *CheckFormatter) getCategorizedRecommendations(clusterHealth *models.ClusterInfo, shardWarnings *models.ShardWarnings, indexHealths []models.IndexHealth, nodeHealths []models.CheckNodeHealth, resourceUsage *models.ResourceUsage, segmentWarnings *models.SegmentWarnings) map[string][]string {
 	recommendations := make(map[string][]string)
 	recommendations[constants.RecommendationCategoryShard] = []string{}
 	recommendations[constants.RecommendationCategoryIndex] = []string{}
 	recommendations[constants.RecommendationCategoryNode] = []string{}
 	recommendations[constants.RecommendationCategoryGeneral] = []string{}
 
-	if clusterHealth.UnassignedShards > 0 {
+	if clusterHealth.UnassignedShards > 0 && (shardWarnings == nil || shardWarnings.UnassignedShards == 0) {
 		recommendations[constants.RecommendationCategoryShard] = append(recommendations[constants.RecommendationCategoryShard], fmt.Sprintf("Investigate unassigned shards (%d) - check cluster allocation settings", clusterHealth.UnassignedShards))
 	}
 	if clusterHealth.RelocatingShards > 0 {
@@ -282,13 +281,13 @@ func (f *CheckFormatter) getCategorizedRecommendations(clusterHealth *models.Clu
 
 	if segmentWarnings != nil {
 		if segmentWarnings.HighSegmentIndices > 0 {
-			recommendations[constants.RecommendationCategoryIndex] = append(recommendations[constants.RecommendationCategoryIndex], fmt.Sprintf("Consider force merge for %d indices with high segment counts (threshold varies by cluster size)", segmentWarnings.HighSegmentIndices))
+			recommendations[constants.RecommendationCategoryIndex] = append(recommendations[constants.RecommendationCategoryIndex], fmt.Sprintf("Review merge pressure on %d indices with high segment counts. Only consider force merging read-only indices.", segmentWarnings.HighSegmentIndices))
 		}
 		if segmentWarnings.SmallSegmentIndices > 0 {
-			recommendations[constants.RecommendationCategoryIndex] = append(recommendations[constants.RecommendationCategoryIndex], fmt.Sprintf("Run force merge on %d indices with small segments (<1MB avg) to improve query performance", segmentWarnings.SmallSegmentIndices))
+			recommendations[constants.RecommendationCategoryIndex] = append(recommendations[constants.RecommendationCategoryIndex], fmt.Sprintf("Review refresh intervals and merge activity for %d indices with small segments (<1 MiB estimated average)", segmentWarnings.SmallSegmentIndices))
 		}
 		if segmentWarnings.LargeSegmentIndices > 0 {
-			recommendations[constants.RecommendationCategoryIndex] = append(recommendations[constants.RecommendationCategoryIndex], fmt.Sprintf("%d indices have large segments (>1GB) - good for performance", segmentWarnings.LargeSegmentIndices))
+			recommendations[constants.RecommendationCategoryIndex] = append(recommendations[constants.RecommendationCategoryIndex], fmt.Sprintf("Check merge duration on %d indices with large estimated segment sizes (>1 GiB)", segmentWarnings.LargeSegmentIndices))
 		}
 	}
 
@@ -301,11 +300,11 @@ func (f *CheckFormatter) getCategorizedRecommendations(clusterHealth *models.Clu
 		recommendations[constants.RecommendationCategoryNode] = append(recommendations[constants.RecommendationCategoryNode], fmt.Sprintf("Monitor cluster heap usage - current %.1f%% (threshold: 75%%)", resourceUsage.HeapUsage))
 	}
 
-	recommendations[constants.RecommendationCategoryGeneral] = append(recommendations[constants.RecommendationCategoryGeneral], "Performance metrics are within acceptable ranges.")
-	recommendations[constants.RecommendationCategoryGeneral] = append(recommendations[constants.RecommendationCategoryGeneral], "Consider implementing monitoring alerts for thresholds.")
-
 	if shardWarnings != nil {
 		for _, rec := range shardWarnings.Recommendations {
+			if rec == constants.MsgShardHealthy && (clusterHealth.UnassignedShards > 0 || clusterHealth.InitializingShards > 0 || clusterHealth.RelocatingShards > 0) {
+				continue
+			}
 			recommendations[constants.RecommendationCategoryGeneral] = append(recommendations[constants.RecommendationCategoryGeneral], rec)
 		}
 	}
@@ -379,7 +378,7 @@ func (f *CheckFormatter) appendScaleItem(items []string, idx models.OverScaledIn
 			idx.Recommendation.Recommended,
 			idx.Recommendation.MinAcceptable,
 			idx.Recommendation.MaxAcceptable,
-			confidenceLabel)) //todo: öneri vermeyelim
+			confidenceLabel))
 
 		if idx.Recommendation.Reasoning != "" {
 			items = append(items, fmt.Sprintf("  Reason: %s", idx.Recommendation.Reasoning))
@@ -392,11 +391,12 @@ func (f *CheckFormatter) appendScaleItem(items []string, idx models.OverScaledIn
 }
 
 func (f *CheckFormatter) formatNumber(n int64) string {
-	if n >= 1000000000 {
+	switch {
+	case n >= 1000000000:
 		return fmt.Sprintf("%.2fB", float64(n)/1000000000)
-	} else if n >= 1000000 {
+	case n >= 1000000:
 		return fmt.Sprintf("%.2fM", float64(n)/1000000)
-	} else if n >= 1000 {
+	case n >= 1000:
 		return fmt.Sprintf("%.2fK", float64(n)/1000)
 	}
 	return fmt.Sprintf("%d", n)

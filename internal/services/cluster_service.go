@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"fmt"
+
 	"github.com/mertbahardogan/escope/internal/constants"
 	"github.com/mertbahardogan/escope/internal/interfaces"
 	"github.com/mertbahardogan/escope/internal/models"
@@ -115,6 +116,9 @@ func (s *clusterService) GetClusterStats(ctx context.Context) (*models.ClusterSt
 
 	s.parseBasicInfo(healthData, stats)
 	s.parseNodeInfo(clusterStatsData, stats)
+	if count, ok := healthData[constants.NumberOfDataNodesField].(float64); ok {
+		stats.DataNodes = int(count)
+	}
 	s.parseIndicesData(clusterStatsData, stats)
 	s.parseVersionInfo(clusterStatsData, stats)
 	s.parseResourceUsage(nodesStatsData, stats)
@@ -198,7 +202,7 @@ func (s *clusterService) parseIndicesData(clusterStatsData map[string]interface{
 		if sizeInBytes, ok := store["size_in_bytes"].(float64); ok {
 			stats.UsedDiskBytes = int64(sizeInBytes)
 			if stats.TotalShards > 0 {
-				stats.AvgShardSizeGB = float64(sizeInBytes) / float64(stats.TotalShards) / (1024 * 1024 * 1024)
+				stats.AvgShardSizeGB = float64(sizeInBytes) / float64(stats.TotalShards) / constants.BytesInGB
 			}
 		}
 	}
@@ -225,15 +229,56 @@ func (s *clusterService) parseResourceUsage(nodesStatsData map[string]interface{
 		return
 	}
 
+	dataNodes, dedicated, knownRoles := 0, 0, 0
 	for _, nodeData := range nodes {
 		node, ok := nodeData.(map[string]interface{})
 		if !ok {
 			continue
 		}
 
+		process, _ := node[constants.ProcessField].(map[string]any)
+		cpu, _ := process[constants.CPUField].(map[string]any)
+		if v, ok := cpu[constants.PercentField].(float64); ok && v >= 0 {
+			name, _ := node[constants.NameField].(string)
+			if stats.CPUReportingNodes == 0 || v > stats.MaxCPUPercent || v == stats.MaxCPUPercent && name < stats.MaxCPUNode {
+				stats.MaxCPUPercent = v
+				stats.MaxCPUNode = name
+			}
+			stats.AvgCPUPercent += v
+			stats.CPUReportingNodes++
+		}
+		memory, disk := stats.TotalMemoryBytes, stats.TotalDiskBytes
 		s.parseJVMMemory(node, stats)
 		s.parseSystemMemory(node, stats)
 		s.parseDiskUsage(node, stats)
+		roles, ok := node[constants.RolesField].([]any)
+		if !ok {
+			continue
+		}
+		knownRoles++
+		data, master := false, false
+		for _, value := range roles {
+			role, _ := value.(string)
+			data = data || models.IsDataRole(role)
+			master = master || role == constants.NodeRoleMaster
+		}
+		if data {
+			dataNodes++
+			stats.DataMemoryBytes += stats.TotalMemoryBytes - memory
+			stats.DataDiskBytes += stats.TotalDiskBytes - disk
+		} else if master {
+			dedicated++
+		}
+	}
+	if stats.CPUReportingNodes > 0 {
+		stats.AvgCPUPercent /= float64(stats.CPUReportingNodes)
+	}
+	if knownRoles > 0 && knownRoles == len(nodes) && knownRoles >= stats.TotalNodes {
+		stats.DataNodes = dataNodes
+		stats.DedicatedMasters = dedicated
+	} else {
+		stats.DedicatedMasters = min(stats.MasterNodes, max(0, stats.TotalNodes-stats.DataNodes))
+		stats.DataMemoryBytes, stats.DataDiskBytes = 0, 0
 	}
 }
 

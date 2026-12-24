@@ -2,63 +2,146 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
-    branches: [ main ]
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+  workflow_call:
 
-env:
-  GO_VERSION: '1.24.0'
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
-    name: Build
+  go:
+    name: Go tests and CLI
     runs-on: ubuntu-latest
-
+    timeout-minutes: 15
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+      - name: Check module files
+        run: |
+          go mod download
+          go mod verify
+          go mod tidy -diff
+          git diff --exit-code -- go.mod go.sum
+      - name: Run Go tests with race detection and coverage
+        run: make test-go-coverage
+      - name: Report coverage
+        if: ${{ !cancelled() && hashFiles('coverage.txt') != '' }}
+        run: |
+          echo '### Go coverage' >> "$GITHUB_STEP_SUMMARY"
+          tail -1 coverage.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && hashFiles('coverage.out') != '' }}
+        with:
+          name: go-coverage
+          path: |
+            coverage.out
+            coverage.txt
+            coverage.html
+          retention-days: 7
+          if-no-files-found: error
+      - name: Build the embedded dashboard and check command help
+        run: make test-commands
 
-    - name: Set up Go
-      uses: actions/setup-go@v4
-      with:
-        go-version: ${{ env.GO_VERSION }}
+  web:
+    name: Dashboard unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: internal/webui/package-lock.json
+      - run: make test-web
+      - name: Audit dashboard test dependencies
+        run: npm --prefix internal/webui audit --audit-level=high
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && hashFiles('build/web-coverage.info') != '' }}
+        with:
+          name: dashboard-coverage
+          path: build/web-coverage.info
+          retention-days: 7
 
-    - name: Cache Go modules
-      uses: actions/cache@v4
-      with:
-        path: |
-          ~/.cache/go-build
-          ~/go/pkg/mod
-        key: ${{ runner.os }}-go-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}
-        restore-keys: |
-          ${{ runner.os }}-go-${{ env.GO_VERSION }}-
-
-    - name: Install dependencies
-      run: go mod download
-
-    - name: Build
-      run: go build -v -o escope .
+  quality:
+    name: Static checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6
+        with:
+          version: v2.10.1
+      - name: Validate GitHub workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - name: Validate release configuration
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de
+        with:
+          version: v2.20.6
+          args: check
 
   security:
-    name: Security
+    name: Go vulnerability check
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: stable
+      - name: Check reachable code
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+      - name: Check module dependencies
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -scan module
 
-    - name: Set up Go
-      uses: actions/setup-go@v4
-      with:
-        go-version: ${{ env.GO_VERSION }}
-
-    - name: Install dependencies
-      run: go mod download
-
-    - name: Run govulncheck
-      run: go install golang.org/x/vuln/cmd/govulncheck@latest
-      continue-on-error: true
-
-    - name: Check for vulnerabilities
-      run: govulncheck ./...
-      continue-on-error: true
-
+  e2e:
+    name: Elasticsearch CLI and Chromium
+    needs: [go, web]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: stable
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: tests/e2e/requirements.txt
+      - name: Install Chromium
+        run: |
+          python3 -m pip install -r tests/e2e/requirements.txt
+          python3 -m playwright install --with-deps --only-shell chromium
+      - run: make test-e2e
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure()
+        with:
+          name: e2e-diagnostics
+          path: build/e2e/
+          retention-days: 7
+          if-no-files-found: ignore

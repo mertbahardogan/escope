@@ -2,18 +2,18 @@ package check
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
+
 	"github.com/mertbahardogan/escope/cmd/core"
 	"github.com/mertbahardogan/escope/internal/connection"
 	"github.com/mertbahardogan/escope/internal/constants"
 	"github.com/mertbahardogan/escope/internal/elastic"
-	"github.com/mertbahardogan/escope/internal/interfaces"
-	"github.com/mertbahardogan/escope/internal/models"
 	"github.com/mertbahardogan/escope/internal/services"
 	"github.com/mertbahardogan/escope/internal/ui"
 	"github.com/mertbahardogan/escope/internal/util"
 	"github.com/spf13/cobra"
-	"time"
 )
 
 var (
@@ -24,77 +24,65 @@ var (
 var checkCmd = &cobra.Command{
 	Use:           "check",
 	Short:         "Check cluster health metrics",
-	Long:          `Check various aspects of your Elasticsearch cluster health and performance`,
+	Long:          "Check cluster health, node resources, shard allocation and index performance. Specify a positive duration to collect multiple samples.",
+	Example:       "  escope check --duration 5m --interval 10s",
+	Args:          cobra.NoArgs,
 	SilenceErrors: true,
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		client := elastic.NewClientWrapper(connection.GetClient())
 		checkService := services.NewCheckService(client)
 		formatter := ui.NewCheckFormatter()
 
 		if duration != "" {
-			runContinuousCheck(context.Background(), client, checkService, formatter)
-			return
+			return runContinuousCheck(cmd.Context(), checkService, formatter)
 		}
 
-		runSingleCheck(context.Background(), checkService, formatter)
+		return runSingleCheck(checkService, formatter)
 	},
 }
 
-func runSingleCheck(ctx context.Context, checkService services.CheckService, formatter *ui.CheckFormatter) {
-	clusterHealth, err := util.ExecuteWithTimeout(func() (*models.ClusterInfo, error) {
-		return checkService.GetClusterHealthCheck(ctx)
-	})
-	util.HandleServiceError(err, "Cluster health check")
+func runSingleCheck(checkService services.CheckService, formatter *ui.CheckFormatter) error {
+	clusterHealth, err := util.ExecuteWithTimeout(checkService.GetClusterHealthCheck)
+	if err != nil {
+		return fmt.Errorf("cluster health check failed: %w", err)
+	}
 
-	nodeHealths, err := util.ExecuteWithTimeout(func() ([]models.CheckNodeHealth, error) {
-		return checkService.GetNodeHealthCheck(ctx)
-	})
-	util.HandleServiceError(err, "Node health check")
+	var failures []error
+	collect := func(err error, operation string) {
+		if err != nil {
+			failures = append(failures, fmt.Errorf("%s failed: %w", operation, err))
+		}
+	}
 
-	shardHealth, err := util.ExecuteWithTimeout(func() (*models.ShardHealth, error) {
-		return checkService.GetShardHealthCheck(ctx)
-	})
-	util.HandleServiceError(err, "Shard health check")
+	nodeHealths, err := util.ExecuteWithTimeout(checkService.GetNodeHealthCheck)
+	collect(err, "Node health check")
 
-	shardWarnings, err := util.ExecuteWithTimeout(func() (*models.ShardWarnings, error) {
-		return checkService.GetShardWarningsCheck(ctx)
-	})
-	util.HandleServiceError(err, "Shard warnings check")
+	shardHealth, err := util.ExecuteWithTimeout(checkService.GetShardHealthCheck)
+	collect(err, "Shard health check")
 
-	indexHealths, err := util.ExecuteWithTimeout(func() ([]models.IndexHealth, error) {
-		return checkService.GetIndexHealthCheck(ctx)
-	})
-	util.HandleServiceError(err, "Index health check")
+	shardWarnings, err := util.ExecuteWithTimeout(checkService.GetShardWarningsCheck)
+	collect(err, "Shard warnings check")
 
-	resourceUsage, err := util.ExecuteWithTimeout(func() (*models.ResourceUsage, error) {
-		return checkService.GetResourceUsageCheck(ctx)
-	})
-	util.HandleServiceError(err, "Resource usage check")
+	indexHealths, err := util.ExecuteWithTimeout(checkService.GetIndexHealthCheck)
+	collect(err, "Index health check")
 
-	performance, err := util.ExecuteWithTimeout(func() (*models.Performance, error) {
-		return checkService.GetPerformanceCheck(ctx)
-	})
-	util.HandleServiceError(err, "Performance check")
+	resourceUsage, err := util.ExecuteWithTimeout(checkService.GetResourceUsageCheck)
+	collect(err, "Resource usage check")
 
-	nodeBreakdown, err := util.ExecuteWithTimeout(func() (*models.NodeBreakdown, error) {
-		return checkService.GetNodeBreakdown(ctx)
-	})
-	util.HandleServiceError(err, "Node breakdown check")
+	performance, err := util.ExecuteWithTimeout(checkService.GetPerformanceCheck)
+	collect(err, "Performance check")
 
-	segmentWarnings, err := util.ExecuteWithTimeout(func() (*models.SegmentWarnings, error) {
-		return checkService.GetSegmentWarningsCheck(ctx)
-	})
-	util.HandleServiceError(err, "Segment warnings check")
+	nodeBreakdown, err := util.ExecuteWithTimeout(checkService.GetNodeBreakdown)
+	collect(err, "Node breakdown check")
 
-	scaleWarnings, err := util.ExecuteWithTimeout(func() (*models.ScaleWarnings, error) {
-		return checkService.GetScaleWarningsCheck(ctx)
-	})
-	util.HandleServiceError(err, "Scale warnings check")
+	segmentWarnings, err := util.ExecuteWithTimeout(checkService.GetSegmentWarningsCheck)
+	collect(err, "Segment warnings check")
 
-	indicesWithoutAlias, err := util.ExecuteWithTimeout(func() ([]string, error) {
-		return checkService.GetIndicesWithoutAliasInfo(ctx)
-	})
-	util.HandleServiceError(err, "Indices without alias check")
+	scaleWarnings, err := util.ExecuteWithTimeout(checkService.GetScaleWarningsCheck)
+	collect(err, "Scale warnings check")
+
+	indicesWithoutAlias, err := util.ExecuteWithTimeout(checkService.GetIndicesWithoutAliasInfo)
+	collect(err, "Indices without alias check")
 
 	output := formatter.FormatCheckReport(
 		clusterHealth,
@@ -110,39 +98,37 @@ func runSingleCheck(ctx context.Context, checkService services.CheckService, for
 		indicesWithoutAlias,
 	)
 	fmt.Print(output)
+	return errors.Join(failures...)
 }
 
-func runContinuousCheck(ctx context.Context, client interfaces.ElasticClient, checkService services.CheckService, formatter *ui.CheckFormatter) {
+func runContinuousCheck(ctx context.Context, checkService services.CheckService, formatter *ui.CheckFormatter) error {
 	durationTime, err := time.ParseDuration(duration)
 	if err != nil {
-		fmt.Printf("Invalid duration format: %v\n", err)
-		fmt.Println("Valid formats: 1m, 5m, 1h, etc.")
-		return
+		return fmt.Errorf("invalid duration: %w", err)
 	}
 
 	intervalTime := time.Duration(constants.DefaultInterval) * time.Second
 	if interval != "" {
 		intervalTime, err = time.ParseDuration(interval)
 		if err != nil {
-			fmt.Printf("Invalid interval format: %v\n", err)
-			fmt.Println("Valid formats: 5s, 10s, 1m, etc.")
-			return
+			return fmt.Errorf("invalid interval: %w", err)
 		}
 	}
 
-	monitoringService := services.NewMonitoringService(client)
+	monitoringService := services.NewMonitoringService(checkService)
 
 	result, err := monitoringService.MonitorCluster(ctx, durationTime, intervalTime)
 	if err != nil {
-		fmt.Printf("Monitoring failed: %v\n", err)
-		return
+		return fmt.Errorf("monitoring failed: %w", err)
 	}
 
-	if result.SampleCount > 0 {
-		runSingleCheck(ctx, checkService, formatter)
-	} else {
-		fmt.Println("No samples collected during monitoring period.")
+	if result.SampleCount == 0 {
+		return fmt.Errorf("no samples collected during monitoring period")
 	}
+	for _, issue := range result.Issues {
+		fmt.Printf("%s: %s\n", issue.Severity, issue.Description)
+	}
+	return runSingleCheck(checkService, formatter)
 }
 
 func init() {

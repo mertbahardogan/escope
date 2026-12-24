@@ -1,18 +1,21 @@
 package config
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/mertbahardogan/escope/internal/constants"
 	"gopkg.in/yaml.v3"
 )
 
 type ConnectionConfig struct {
-	Host     string `yaml:"host"`
-	Username string `yaml:"username"`
-	Password string `yaml:"password"`
-	Secure   bool   `yaml:"secure"`
+	DisplayName string `yaml:"displayName,omitempty"`
+	Host        string `yaml:"host"`
+	Username    string `yaml:"username"`
+	Password    string `yaml:"password"`
+	Secure      bool   `yaml:"secure"`
 }
 
 type AppConfig struct {
@@ -27,28 +30,62 @@ type HostConfig struct {
 	Sessions   map[string]HostSessionData  `yaml:"sessions,omitempty"`
 }
 
-func configFilePath() string {
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, constants.ConfigFilePath)
+func ValidHost(host string) bool {
+	u, err := url.Parse(host)
+	return err == nil && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && (u.Scheme == "http" || u.Scheme == "https")
 }
 
-func Save(cfg HostConfig) error {
-	f, err := os.Create(configFilePath())
+func configFilePath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, constants.ConfigFilePath), nil
+}
+
+func Clear() error {
+	path, err := configFilePath()
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	enc := yaml.NewEncoder(f)
-	return enc.Encode(cfg)
+	if err = os.Remove(path); os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
+func Save(cfg HostConfig) error {
+	path, err := configFilePath()
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	err = yaml.NewEncoder(f).Encode(cfg)
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), path)
 }
 
 func Load() (HostConfig, error) {
 	var cfg HostConfig
-	f, err := os.Open(configFilePath())
+	path, err := configFilePath()
+	if err != nil {
+		return cfg, err
+	}
+	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return HostConfig{
-				Config:   AppConfig{ConnectionTimeout: constants.DefaultConfigTimeout},
+				Config:   AppConfig{ConnectionTimeout: constants.DefaultTimeout},
 				Hosts:    make(map[string]ConnectionConfig),
 				Sessions: make(map[string]HostSessionData),
 			}, nil
@@ -69,8 +106,8 @@ func Load() (HostConfig, error) {
 		cfg.Sessions = make(map[string]HostSessionData)
 	}
 
-	if cfg.Config.ConnectionTimeout == 0 {
-		cfg.Config.ConnectionTimeout = constants.DefaultConfigTimeout2
+	if cfg.Config.ConnectionTimeout <= 0 {
+		cfg.Config.ConnectionTimeout = constants.DefaultTimeout
 	}
 
 	return cfg, nil
@@ -79,9 +116,7 @@ func Load() (HostConfig, error) {
 func SaveHost(alias string, connCfg ConnectionConfig) error {
 	hostCfg, err := Load()
 	if err != nil {
-		hostCfg = HostConfig{
-			Hosts: make(map[string]ConnectionConfig),
-		}
+		return err
 	}
 	if len(hostCfg.Hosts) == 0 {
 		hostCfg.ActiveHost = alias
@@ -115,6 +150,7 @@ func ListHosts() ([]string, error) {
 		aliases = append(aliases, alias)
 	}
 
+	slices.Sort(aliases)
 	return aliases, nil
 }
 

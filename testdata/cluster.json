@@ -1,0 +1,66 @@
+{
+  "/": {"name":"data-east","cluster_name":"shop","cluster_uuid":"shop-id","version":{"number":"9.2.1"}},
+  "/_cluster/health": {
+    "cluster_name":"shop","status":"yellow","number_of_nodes":1,"number_of_data_nodes":1,
+    "active_primary_shards":1,"active_shards":1,"unassigned_shards":1,"active_shards_percent_as_number":50
+  },
+  "/_cluster/stats": {
+    "cluster_name":"shop","cluster_uuid":"shop-id","status":"yellow",
+    "indices":{"count":1,"shards":{"total":1,"primaries":1},"docs":{"count":42},"store":{"size_in_bytes":10485760}},
+    "nodes":{"count":{"total":1,"data":1,"master":1},"versions":["9.2.1"],
+      "jvm":{"versions":[{"version":"25.0.1"}],"mem":{"heap_used_in_bytes":950000000,"heap_max_in_bytes":1073741824}},
+      "os":{"mem":{"total_in_bytes":4294967296,"free_in_bytes":536870912}},
+      "fs":{"total_in_bytes":10737418240,"available_in_bytes":1073741824}}
+  },
+  "/_nodes": {
+    "cluster_name":"shop",
+    "nodes":{"east":{
+      "name":"data-east","roles":["data","master"],"ip":"192.0.2.1","version":"9.2.1","timestamp":1780000000000,
+      "os":{"available_processors":8,"allocated_processors":4,"mem":{"total_in_bytes":4294967296,"used_percent":89}},
+      "process":{"cpu":{"percent":94}},
+      "fs":{"total":{"total_in_bytes":10737418240,"available_in_bytes":1073741824}},
+      "jvm":{"uptime_in_millis":80000,"mem":{"heap_used_percent":88,"heap_max_in_bytes":1073741824,"heap_used_in_bytes":950000000,
+        "pools":{"young":{"used_in_bytes":10000,"max_in_bytes":20000},"old":{"used_in_bytes":920000000,"max_in_bytes":1073741824},"survivor":{"used_in_bytes":100,"max_in_bytes":800}}},
+        "gc":{"collectors":{"young":{"collection_count":101,"collection_time_in_millis":2000},"old":{"collection_count":4,"collection_time_in_millis":500}}}},
+      "thread_pool":{"search":{"queue":90,"queue_size":100,"active":5,"rejected":4,"completed":112}},
+      "breakers":{"parent":{"limit_size_in_bytes":1000,"estimated_size_in_bytes":950,"tripped":2}},
+      "indices":{"docs":{"count":42},"store":{"size_in_bytes":10485760},
+        "search":{"query_total":120,"query_time_in_millis":600},"indexing":{"index_total":42,"index_time_in_millis":840},
+        "query_cache":{"hit_count":20,"miss_count":30,"evictions":3},"request_cache":{"hit_count":5,"miss_count":4},
+        "fielddata":{"memory_size_in_bytes":200,"evictions":2},
+        "indices":{"books":{"store":{"size_in_bytes":10485760},"dense_vector":{"value_count":42}}}}
+    }}
+  },
+  "/_cat/indices": [
+    {"health":"yellow","status":"open","index":"books","docs.count":"42","store.size":"10mb","pri":"1","rep":"1"},
+    {"health":"green","status":"open","index":".audit","docs.count":"3","store.size":"1kb","pri":"1","rep":"0"}
+  ],
+  "/_cat/aliases": [{"index":"books","alias":"library"}],
+  "/_cat/shards": [
+    {"index":"books","shard":"0","prirep":"p","state":"STARTED","docs":"42","store":"10mb","ip":"192.0.2.1","node":"data-east"},
+    {"index":"books","shard":"0","prirep":"r","state":"UNASSIGNED","unassigned.reason":"NODE_LEFT"},
+    {"index":".audit","shard":"0","prirep":"p","state":"STARTED","docs":"3","store":"1kb","node":"data-east"}
+  ],
+  "/_cat/segments": [{"index":"books","shard":"0","prirep":"p","segment":"_0","docs.count":"42","docs.deleted":"2","size":"10485760","size.memory":"1234"}],
+  "/_cat/nodes": [{"id":"east","name":"data-east","cpu":"94","heap.percent":"88","ram.percent":"89","node.role":"dm"}],
+  "/_cat/tasks": [{"task_id":"east:12","node":"data-east","action":"indices:data/read/search","running_time_ns":"1500000000","description":"indices[books], source[{\"query\":{\"match\":{\"title\":\"red\"}}}]"}],
+  "/_stats": {"indices":{"books":{
+    "primaries":{"docs":{"count":42,"deleted":2},"store":{"size_in_bytes":10485760},"dense_vector":{"value_count":42}},
+    "total":{"docs":{"count":42},"store":{"size_in_bytes":10485760},"dense_vector":{"value_count":42},
+      "segments":{"count":5,"memory_in_bytes":2048,"terms_memory_in_bytes":400,"stored_fields_memory_in_bytes":100},
+      "indexing":{"index_total":42,"index_time_in_millis":840},"search":{"query_total":120,"query_time_in_millis":600}},
+    "shards":{"0":[{"routing":{"primary":true,"state":"STARTED","node":"east"},"store":{"size_in_bytes":10485760},"dense_vector":{"value_count":42}}]}
+  }}},
+  "/books/_mapping": {"books":{"mappings":{"properties":{
+    "title":{"type":"text","analyzer":"folded","search_analyzer":"standard","fields":{"raw":{"type":"keyword"}}},
+    "author":{"type":"nested","properties":{"name":{"type":"keyword"}}},
+    "embedding":{"type":"dense_vector","dims":128,"index":true,"index_options":{"type":"int8_hnsw","m":16}}
+  }}}},
+  "/books/_mapping/field/*": {"books":{"mappings":{"embedding":{"mapping":{"embedding":{"type":"dense_vector","index":true,"dims":128,"index_options":{"type":"int8_hnsw","m":16}}}}}}},
+  "/books/_settings": {"books":{"settings":{"index":{"number_of_shards":"1","number_of_replicas":"1","analysis":{"analyzer":{"folded":{"type":"custom","tokenizer":"standard","filter":["lowercase"]}}}}}}},
+  "/books/_disk_usage": {"_shards":{"total":1,"successful":1,"failed":0},"books":{"store_size_in_bytes":10485760,"all_fields":{"total_in_bytes":2030},"fields":{"title":{"total_in_bytes":2030,"inverted_index":{"total_in_bytes":1120}}}}},
+  "/books/_analyze": {"tokens":[{"token":"atlas","type":"word","position":0,"start_offset":0,"end_offset":5}]},
+  "/books/_count": {"count":32},
+  "/books/_search": {"aggregations":{"field_cardinality":{"value":23},"nested_scope":{"field_cardinality":{"value":19}}}},
+  "/books/_termvectors/1": {"found":true,"term_vectors":{"title":{"field_statistics":{"doc_count":42,"sum_doc_freq":42,"sum_ttf":50},"terms":{"atlas":{"term_freq":2,"doc_freq":1,"ttf":2,"tokens":[{"position":0},{"position":2}]}}}}}
+}

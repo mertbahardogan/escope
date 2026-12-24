@@ -27,56 +27,48 @@ var (
 	topMode   bool
 )
 
-type IndexMetrics struct {
-	SearchRate   string
-	IndexRate    string
-	AvgQueryTime string
-	AvgIndexTime string
-}
-
 var indexCmd = &cobra.Command{
 	Use:                "index",
 	Short:              "Show index summary information",
 	SilenceErrors:      true,
 	DisableSuggestions: true,
 	Args:               cobra.ExactArgs(0),
-	Run: func(cmd *cobra.Command, args []string) {
+	Long:               "Show index metrics from two Elasticsearch samples, or monitor one index or alias with --top.",
+	Example:            "  escope index --name orders --top",
+	RunE: func(cmd *cobra.Command, args []string) error {
 		indexName, _ := cmd.Flags().GetString("name")
 		topMode, _ := cmd.Flags().GetBool("top")
 
 		if indexName != "" {
-			runIndexDetail(indexName, topMode)
-			return
+			return runIndexDetail(indexName, topMode)
 		}
 
-		runIndexList()
+		return runIndexList()
 	},
 }
 
 func getIndexMetricsWithSnapshot(indexService services.IndexService, indexName string) (*models.IndexDetailInfo, error) {
-	_, err := util.ExecuteWithTimeout(func() (*models.IndexDetailInfo, error) {
-		return indexService.GetIndexDetailInfo(context.Background(), indexName)
+	_, err := util.ExecuteWithTimeout(func(ctx context.Context) (*models.IndexDetailInfo, error) {
+		return indexService.GetIndexDetailInfo(ctx, indexName)
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	time.Sleep(2 * time.Second)
+	time.Sleep(constants.DefaultInterval * time.Second)
 
-	return util.ExecuteWithTimeout(func() (*models.IndexDetailInfo, error) {
-		return indexService.GetIndexDetailInfo(context.Background(), indexName)
+	return util.ExecuteWithTimeout(func(ctx context.Context) (*models.IndexDetailInfo, error) {
+		return indexService.GetIndexDetailInfo(ctx, indexName)
 	})
 }
 
-func runIndexList() {
+func runIndexList() error {
 	client := elastic.NewClientWrapper(connection.GetClient())
 	indexService := services.NewIndexService(client)
 
-	indices, err := util.ExecuteWithTimeout(func() ([]models.IndexInfo, error) {
-		return indexService.GetAllIndexInfos(context.Background())
-	})
-	if util.HandleServiceErrorWithReturn(err, "Index info fetch") {
-		return
+	indices, err := util.ExecuteWithTimeout(indexService.GetAllIndexInfos)
+	if err != nil {
+		return fmt.Errorf("index info fetch failed: %w", err)
 	}
 
 	var filteredIndices []models.IndexInfo
@@ -86,23 +78,16 @@ func runIndexList() {
 		}
 	}
 
-	metricsMap := make(map[string]IndexMetrics)
-	for _, idx := range filteredIndices {
-		detail, err := getIndexMetricsWithSnapshot(indexService, idx.Name)
-		if err == nil {
-			metricsMap[idx.Name] = IndexMetrics{
-				SearchRate:   detail.SearchRate,
-				IndexRate:    detail.IndexRate,
-				AvgQueryTime: detail.AvgQueryTime,
-				AvgIndexTime: detail.AvgIndexTime,
-			}
-		} else {
-			metricsMap[idx.Name] = IndexMetrics{
-				SearchRate:   constants.DashString,
-				IndexRate:    constants.DashString,
-				AvgQueryTime: constants.DashString,
-				AvgIndexTime: constants.DashString,
-			}
+	var metricsMap map[string]models.IndexDetailInfo
+	if len(filteredIndices) > 0 {
+		read := func() (map[string]models.IndexDetailInfo, error) {
+			ctx, cancel := util.CreateTimeoutContext()
+			defer cancel()
+			return indexService.GetIndexRates(ctx)
+		}
+		if _, err = read(); err == nil {
+			time.Sleep(constants.DefaultInterval * time.Second)
+			metricsMap, err = read()
 		}
 	}
 
@@ -119,7 +104,13 @@ func runIndexList() {
 			}
 		}
 
-		metrics := metricsMap[index.Name]
+		metrics, ok := metricsMap[index.Name]
+		if !ok {
+			metrics = models.IndexDetailInfo{
+				SearchRate: constants.DashString, IndexRate: constants.DashString,
+				AvgQueryTime: constants.DashString, AvgIndexTime: constants.DashString,
+			}
+		}
 		row := []string{
 			index.Health,
 			index.Status,
@@ -140,9 +131,10 @@ func runIndexList() {
 	formatter := ui.NewGenericTableFormatter()
 	fmt.Print(formatter.FormatTable(headers, rows))
 	fmt.Printf("Total: %d indices\n", len(filteredIndices))
+	return err
 }
 
-func runIndexDetail(indexName string, topMode bool) {
+func runIndexDetail(indexName string, topMode bool) error {
 	client := elastic.NewClientWrapper(connection.GetClient())
 	indexService := services.NewIndexService(client)
 	formatter := ui.NewIndexDetailFormatter()
@@ -151,29 +143,29 @@ func runIndexDetail(indexName string, topMode bool) {
 		c := make(chan os.Signal, 1)
 		signal.Notify(c, os.Interrupt, syscall.SIGTERM)
 
-		ticker := time.NewTicker(2 * time.Second)
+		ticker := time.NewTicker(constants.DefaultInterval * time.Second)
 		defer ticker.Stop()
 
 		checkCount := 0
 
-		if !displayIndexDetail(indexService, formatter, indexName, &checkCount) {
-			return
+		if err := displayIndexDetail(indexService, formatter, indexName, &checkCount); err != nil {
+			return err
 		}
 
 		for {
 			select {
 			case <-c:
-				return
+				return nil
 			case <-ticker.C:
-				if !displayIndexDetail(indexService, formatter, indexName, &checkCount) {
-					return
+				if err := displayIndexDetail(indexService, formatter, indexName, &checkCount); err != nil {
+					return err
 				}
 			}
 		}
 	} else {
 		detailInfo, err := getIndexMetricsWithSnapshot(indexService, indexName)
-		if util.HandleServiceErrorWithReturn(err, "Index detail fetch") {
-			return
+		if err != nil {
+			return err
 		}
 
 		formatterInfo := &ui.IndexDetailInfo{
@@ -186,11 +178,11 @@ func runIndexDetail(indexName string, topMode bool) {
 		}
 
 		fmt.Print(formatter.FormatIndexDetail(formatterInfo))
+		return nil
 	}
 }
 
-// displayIndexDetail returns true on success, false on error
-func displayIndexDetail(indexService services.IndexService, formatter *ui.IndexDetailFormatter, indexName string, checkCount *int) bool {
+func displayIndexDetail(indexService services.IndexService, formatter *ui.IndexDetailFormatter, indexName string, checkCount *int) error {
 	*checkCount++
 
 	if *checkCount == constants.FirstCheckCount {
@@ -199,11 +191,11 @@ func displayIndexDetail(indexService services.IndexService, formatter *ui.IndexD
 		fmt.Printf(constants.ANSIMoveUpFormat, constants.IndexDetailLineCount)
 	}
 
-	detailInfo, err := util.ExecuteWithTimeout(func() (*models.IndexDetailInfo, error) {
-		return indexService.GetIndexDetailInfo(context.Background(), indexName)
+	detailInfo, err := util.ExecuteWithTimeout(func(ctx context.Context) (*models.IndexDetailInfo, error) {
+		return indexService.GetIndexDetailInfo(ctx, indexName)
 	})
-	if util.HandleServiceErrorWithReturn(err, "Index detail fetch") {
-		return false
+	if err != nil {
+		return err
 	}
 
 	formatterInfo := &ui.IndexDetailInfo{
@@ -216,7 +208,7 @@ func displayIndexDetail(indexService services.IndexService, formatter *ui.IndexD
 	}
 
 	fmt.Print(formatter.FormatIndexDetail(formatterInfo))
-	return true
+	return nil
 }
 
 func init() {

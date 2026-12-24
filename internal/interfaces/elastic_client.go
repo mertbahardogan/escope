@@ -2,6 +2,7 @@ package interfaces
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/elastic/go-elasticsearch/v8"
 )
@@ -26,8 +27,9 @@ type ElasticClient interface {
 
 	GetTermvectors(ctx context.Context, indexName, documentID string, fields []string) (map[string]interface{}, error)
 
-	GetAnalyze(ctx context.Context, analyzerName, text string, analyzeType string) (map[string]interface{}, error)
+	GetAnalyze(ctx context.Context, index, analyzerName, text, analyzeType string) (map[string]interface{}, error)
 
+	GetDiskUsage(ctx context.Context, index string) (map[string]json.RawMessage, error)
 	GetIndexMapping(ctx context.Context, indexName string) (map[string]interface{}, error)
 	GetIndexSettings(ctx context.Context, indexName string) (map[string]interface{}, error)
 

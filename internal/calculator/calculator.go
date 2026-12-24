@@ -3,19 +3,24 @@ package calculator
 import (
 	"math"
 	"strconv"
+
+	"github.com/mertbahardogan/escope/internal/constants"
 )
 
 type Inputs struct {
-	DataNodes          int
-	DedicatedMasters   int
-	Shards             int
-	ReplicasPerShard   int // R in "number_of_replicas"
-	GBSize             int // total primary data size across all primary shards (GiB scale per original UI)
-	Documents          int64
-	ReadRPS            float64
-	WriteRPS           float64
-	RAMGiBPerDataNode  float64
-	DiskGiBPerDataNode float64
+	DataNodes                          int
+	DedicatedMasters                   int
+	Shards                             int
+	ReplicasPerShard                   int     // R in "number_of_replicas"
+	GBSize                             float64 // total primary data size across all primary shards (GiB scale per original UI)
+	Documents                          int64
+	ReadRPS                            float64
+	WriteRPS                           float64
+	RAMGiBPerDataNode                  float64
+	DiskGiBPerDataNode                 float64
+	Dimensions, Bits, M, VectorsPerDoc int
+	ReserveGiB                         float64
+	IncludesVectors                    bool
 }
 
 func (in Inputs) TotalNodes() int {
@@ -49,6 +54,7 @@ const (
 )
 
 type Result struct {
+	KNN               *KNNPlan
 	GBPerPrimaryShard float64
 	ClusterBytes      int64 // total stored size including replica copies (same formula as Vue clusterSize)
 
@@ -82,17 +88,17 @@ func Compute(in Inputs) Result {
 
 	out.ExpectedMinNodes = in.DedicatedMasters
 	if in.Shards > 0 {
-		out.ExpectedMinNodes++
+		out.ExpectedMinNodes += 1 + in.ReplicasPerShard
 	}
 
 	gbPer := 0.0
 	if in.Shards > 0 {
-		gbPer = float64(in.GBSize) / float64(in.Shards)
+		gbPer = in.primaryPlan().FullGiB / float64(in.Shards)
 	}
 	out.GBPerPrimaryShard = gbPer
 
-	clusterGiB := gbPer * float64(in.Shards+in.Shards*in.ReplicasPerShard)
-	out.ClusterBytes = int64(clusterGiB * 1000 * 1000000)
+	clusterGiB := gbPer * float64(in.Shards) * float64(1+in.ReplicasPerShard)
+	out.ClusterBytes = int64(math.Round(clusterGiB * constants.BytesInGB))
 
 	out.ReadPerPiece = 0
 	denom := float64(in.Shards*in.ReplicasPerShard + in.Shards)
@@ -113,6 +119,9 @@ func Compute(in Inputs) Result {
 	replicasOK := out.ReplicaSlotsFilled == expectedReplicas && out.PrimarySlotsFilled == in.Shards
 	nodesOK := in.TotalNodes() >= out.ExpectedMinNodes && replicasOK
 	out.HasExpectedNodes = nodesOK
+	if in.Dimensions > 0 && in.Shards > 0 {
+		out.KNN = in.knnPlan(out)
+	}
 
 	out.Messages = buildMessages(in, out)
 
@@ -145,93 +154,29 @@ func allocatePieces(dataNodes, shards, replicasPer int) (map[int][]Piece, int, i
 		return m, 0, 0
 	}
 
-	pendingShards := shards
-	pendingReplicas := shards * replicasPer
-
-	type repJob struct {
-		key   string
-		name  string
-		shard string
-	}
-	var repQueue []repJob
-	for s := 1; s <= shards; s++ {
-		for r := 1; r <= replicasPer; r++ {
-			repQueue = append(repQueue, repJob{
-				key:   "replica-" + strconv.Itoa(r) + "-for-shard-" + strconv.Itoa(s),
-				name:  "replica (shard " + strconv.Itoa(s) + ")",
-				shard: "shard-" + strconv.Itoa(s),
-			})
+	offset := 0
+	used := make(map[int]bool)
+	copies := min(replicasPer, dataNodes-1)
+	for copyIndex := 0; copyIndex <= copies; copyIndex++ {
+		for used[offset] {
+			offset = (offset + 1) % dataNodes
 		}
-	}
-
-	maxTries := (pendingShards*replicasPer + pendingShards) * 3
-	if maxTries < 1 {
-		maxTries = 1
-	}
-
-	for maxTries > 0 && (pendingShards > 0 || pendingReplicas > 0) {
-		maxTries--
-		for node := 1; node <= dataNodes; node++ {
-			if pendingShards > 0 {
-				idx := shards - pendingShards + 1
-				m[node] = append(m[node], Piece{
-					Key:   "shard-" + strconv.Itoa(idx),
-					Name:  "shard " + strconv.Itoa(idx),
-					Kind:  KindShard,
-					Shard: "shard-" + strconv.Itoa(idx),
-				})
-				pendingShards--
-			} else if pendingReplicas > 0 {
-				placed := false
-				for r := 0; r < len(repQueue); r++ {
-					job := repQueue[r]
-					if canAllocateReplica(m[node], job.key, job.shard) {
-						m[node] = append(m[node], Piece{
-							Key:   job.key,
-							Name:  job.name,
-							Kind:  KindReplica,
-							Shard: job.shard,
-						})
-						repQueue = append(repQueue[:r], repQueue[r+1:]...)
-						pendingReplicas--
-						placed = true
-						break
-					}
-				}
-				_ = placed
-			} else {
-				break
+		used[offset] = true
+		for shard := range shards {
+			node := (shard+offset)%dataNodes + 1
+			id := strconv.Itoa(shard + 1)
+			key := "shard-" + id
+			piece := Piece{Key: key, Name: "shard " + id, Kind: KindShard, Shard: key}
+			if copyIndex > 0 {
+				piece.Key = "replica-" + strconv.Itoa(copyIndex) + "-for-shard-" + id
+				piece.Name = "replica (shard " + id + ")"
+				piece.Kind = KindReplica
 			}
+			m[node] = append(m[node], piece)
 		}
+		offset = (offset + shards) % dataNodes
 	}
-
-	prim := 0
-	repl := 0
-	for _, pieces := range m {
-		for _, p := range pieces {
-			switch p.Kind {
-			case KindShard:
-				prim++
-			case KindReplica:
-				repl++
-			}
-		}
-	}
-	return m, prim, repl
-}
-
-func canAllocateReplica(current []Piece, newKey, newShard string) bool {
-	for _, p := range current {
-		if p.Shard == newShard {
-			return false
-		}
-	}
-	for _, p := range current {
-		if p.Key == newKey {
-			return false
-		}
-	}
-	return true
+	return m, shards, shards * copies
 }
 
 func buildMessages(in Inputs, out Result) []string {
@@ -240,7 +185,7 @@ func buildMessages(in Inputs, out Result) []string {
 		msgs = append(msgs, "The cluster needs at least one shard.")
 	}
 	if out.DataNodes == 0 && in.Shards > 0 {
-		msgs = append(msgs, "The cluster has not being used!")
+		msgs = append(msgs, "Select at least one data node to place shards.")
 	}
 	return msgs
 }
@@ -258,7 +203,7 @@ func NodeSummaries(in Inputs, alloc map[int][]Piece) []NodeSummary {
 	}
 	writePerShard := in.WriteRPS / float64(in.Shards)
 	docsPerShard := float64(in.Documents) / float64(in.Shards)
-	gbPerShard := float64(in.GBSize) / float64(in.Shards)
+	gbPerShard := in.primaryPlan().FullGiB / float64(in.Shards)
 
 	var rows []NodeSummary
 	maxN := in.DataNodes
@@ -281,8 +226,8 @@ func NodeSummaries(in Inputs, alloc map[int][]Piece) []NodeSummary {
 			ReadRPS:   float64(pieceCount) * readPerPiece,
 			WriteRPS:  float64(prim) * writePerShard,
 			Docs:      float64(prim) * docsPerShard,
-			BytesAll:  int64(float64(pieceCount) * gbPerShard * 1000 * 1000000),
-			BytesPrim: int64(float64(prim) * gbPerShard * 1000 * 1000000),
+			BytesAll:  int64(float64(pieceCount) * gbPerShard * constants.BytesInGB),
+			BytesPrim: int64(float64(prim) * gbPerShard * constants.BytesInGB),
 		}
 		rows = append(rows, sum)
 	}
@@ -335,12 +280,12 @@ func NodeResourceViews(in Inputs, rows []NodeSummary) []NodeResourceView {
 	if diskCap < 1 {
 		diskCap = 1
 	}
-	heapCap := math.Min(ram*0.5, 31)
-	osPage := math.Max(0, ram-heapCap)
+	heapCap := math.Min(ram*heapFraction, heapLimitGiB)
+	osPage := in.cacheBudget()
 
 	out := make([]NodeResourceView, 0, len(rows))
 	for _, row := range rows {
-		dataGiB := float64(row.BytesAll) / 1e9
+		dataGiB := float64(row.BytesAll) / constants.BytesInGB
 		diskPct := math.Min(100, dataGiB/diskCap*100)
 
 		coverPct := 100.0

@@ -1,6 +1,11 @@
 package services
 
-import "github.com/mertbahardogan/escope/internal/constants"
+import (
+	"sync"
+	"time"
+
+	"github.com/mertbahardogan/escope/internal/constants"
+)
 
 func parseIndexStatsData(statsData map[string]interface{}) map[string]map[string]interface{} {
 	result := make(map[string]map[string]interface{})
@@ -58,19 +63,43 @@ func extractTrafficMetrics(total map[string]interface{}) (queryTotal, queryTime,
 	return
 }
 
-func calculateTrafficRate(total, timeMs float64) float64 {
-	if total > 0 && timeMs > 0 {
-		rate := total / (timeMs / 1000)
-		// If rate seems unrealistic (> 1M ops/sec), use daily average
-		if rate > 1000000 {
-			return total / 86400
-		}
-		return rate
-	} else if total > 0 {
-		// Fallback to hourly average if time data is missing
-		return total / 3600
+type trafficCount struct {
+	queries, writes float64
+}
+
+type TrafficWindow struct {
+	mu       sync.Mutex
+	cluster  string
+	at       time.Time
+	previous map[string]trafficCount
+	latest   map[string]indexTrafficRates
+}
+
+func (w *TrafficWindow) sample(cluster string, at time.Time, stats map[string]any) map[string]indexTrafficRates {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	elapsed := at.Sub(w.at)
+	if !w.at.IsZero() && elapsed <= 0 {
+		return nil
 	}
-	return 0
+	if w.cluster == cluster && elapsed < time.Second {
+		return w.latest
+	}
+	rates := make(map[string]indexTrafficRates)
+	current := make(map[string]trafficCount)
+	for name, total := range parseIndexStatsData(stats) {
+		queries, _, writes, _ := extractTrafficMetrics(total)
+		current[name] = trafficCount{queries, writes}
+		if prev, ok := w.previous[name]; ok && cluster == w.cluster {
+			rates[name] = indexTrafficRates{
+				searchRate: max(0, queries-prev.queries) / elapsed.Seconds(),
+				indexRate:  max(0, writes-prev.writes) / elapsed.Seconds(),
+			}
+		}
+	}
+	w.cluster, w.at, w.previous, w.latest = cluster, at, current, rates
+	return rates
 }
 
 // getIndexSizeAndDocCount extracts index size and document count from stats data
@@ -79,7 +108,7 @@ func getIndexSizeAndDocCount(indexName string, allStatsData map[string]interface
 		return 0, 0
 	}
 
-	indices, ok := allStatsData["indices"].(map[string]interface{})
+	indices, ok := allStatsData[constants.IndicesField].(map[string]interface{})
 	if !ok {
 		return 0, 0
 	}
@@ -93,13 +122,13 @@ func getIndexSizeAndDocCount(indexName string, allStatsData map[string]interface
 	var docCount int64
 
 	if primaries, ok := indexData["primaries"].(map[string]interface{}); ok {
-		if store, ok := primaries["store"].(map[string]interface{}); ok {
+		if store, ok := primaries[constants.StoreField].(map[string]interface{}); ok {
 			if sizeInBytes, ok := store["size_in_bytes"].(float64); ok {
 				indexSize = int64(sizeInBytes)
 			}
 		}
-		if docs, ok := primaries["docs"].(map[string]interface{}); ok {
-			if count, ok := docs["count"].(float64); ok {
+		if docs, ok := primaries[constants.DocsField].(map[string]interface{}); ok {
+			if count, ok := docs[constants.CountField].(float64); ok {
 				docCount = int64(count)
 			}
 		}
@@ -114,7 +143,7 @@ func PrimaryStoreBytesAndDocCountFromIndexStats(statsData map[string]interface{}
 	if statsData == nil {
 		return 0, 0
 	}
-	indices, ok := statsData["indices"].(map[string]interface{})
+	indices, ok := statsData[constants.IndicesField].(map[string]interface{})
 	if !ok {
 		return 0, 0
 	}
@@ -127,28 +156,16 @@ func PrimaryStoreBytesAndDocCountFromIndexStats(statsData map[string]interface{}
 		if !ok {
 			continue
 		}
-		if store, ok := primaries["store"].(map[string]interface{}); ok {
+		if store, ok := primaries[constants.StoreField].(map[string]interface{}); ok {
 			if sizeInBytes, ok := store["size_in_bytes"].(float64); ok {
 				sizeBytes += int64(sizeInBytes)
 			}
 		}
-		if docs, ok := primaries["docs"].(map[string]interface{}); ok {
-			if count, ok := docs["count"].(float64); ok {
+		if docs, ok := primaries[constants.DocsField].(map[string]interface{}); ok {
+			if count, ok := docs[constants.CountField].(float64); ok {
 				docCount += int64(count)
 			}
 		}
 	}
 	return sizeBytes, docCount
-}
-
-func getNodeCount(nodesData map[string]interface{}) int {
-	if nodesData == nil {
-		return 0
-	}
-
-	if nodesMap, ok := nodesData["nodes"].(map[string]interface{}); ok {
-		return len(nodesMap)
-	}
-
-	return 0
 }

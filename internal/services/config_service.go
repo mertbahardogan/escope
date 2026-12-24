@@ -3,10 +3,11 @@ package services
 import (
 	"errors"
 	"fmt"
+	"os"
+
 	"github.com/mertbahardogan/escope/internal/config"
 	"github.com/mertbahardogan/escope/internal/connection"
 	"github.com/mertbahardogan/escope/internal/constants"
-	"os"
 )
 
 type ConfigService interface {
@@ -72,8 +73,7 @@ func (s *configService) DeleteHost(alias string) error {
 }
 
 func (s *configService) ClearConfig() error {
-	cfgPath := os.ExpandEnv(constants.ConfigFileEnvPath)
-	if err := os.Remove(cfgPath); err != nil && !os.IsNotExist(err) {
+	if err := config.Clear(); err != nil {
 		return fmt.Errorf(constants.ErrFailedToRemoveConfigFile, err)
 	}
 

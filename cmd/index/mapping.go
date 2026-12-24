@@ -17,37 +17,37 @@ import (
 var mappingCmd = &cobra.Command{
 	Use:                "mapping",
 	Short:              "Show index mapping information",
+	Long:               "Show field mappings for an index or alias. Omit --name to use the saved selection.",
+	Example:            "  escope index mapping --name products",
 	SilenceErrors:      true,
 	DisableSuggestions: true,
 	Args:               cobra.ExactArgs(0),
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		flagName, _ := cmd.Flags().GetString("name")
 		name := resolveIndexName(flagName)
 
 		if name == "" {
-			printIndexNameRequired()
-			fmt.Println("Usage: escope index mapping [--name <index-name>]")
-			return
+			return indexNameRequired()
 		}
 
-		runIndexMapping(name)
+		return runIndexMapping(name)
 	},
 }
 
-func runIndexMapping(indexName string) {
+func runIndexMapping(indexName string) error {
 	client := elastic.NewClientWrapper(connection.GetClient())
 	indexService := services.NewIndexService(client)
 
-	fields, err := util.ExecuteWithTimeout(func() ([]models.FieldMapping, error) {
-		return indexService.GetIndexMapping(context.Background(), indexName)
+	fields, err := util.ExecuteWithTimeout(func(ctx context.Context) ([]models.FieldMapping, error) {
+		return indexService.GetIndexMapping(ctx, indexName)
 	})
-	if util.HandleServiceErrorWithReturn(err, "Index mapping fetch") {
-		return
+	if err != nil {
+		return err
 	}
 
 	if len(fields) == 0 {
 		fmt.Printf("No mapping found for index '%s'\n", indexName)
-		return
+		return nil
 	}
 
 	// Separate root fields and nested fields
@@ -96,6 +96,7 @@ func runIndexMapping(indexName string) {
 	}
 
 	fmt.Printf("\nTotal: %d fields\n", len(fields))
+	return nil
 }
 
 func init() {

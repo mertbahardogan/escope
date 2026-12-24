@@ -2,29 +2,29 @@ package lucene
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"sort"
+
 	"github.com/mertbahardogan/escope/cmd/core"
 	"github.com/mertbahardogan/escope/internal/connection"
-	"github.com/mertbahardogan/escope/internal/constants"
 	"github.com/mertbahardogan/escope/internal/elastic"
 	"github.com/mertbahardogan/escope/internal/models"
 	"github.com/mertbahardogan/escope/internal/services"
 	"github.com/mertbahardogan/escope/internal/ui"
 	"github.com/mertbahardogan/escope/internal/util"
 	"github.com/spf13/cobra"
-	"sort"
 )
 
-var (
-	indexName string
-)
+var indexName string
 
 var luceneCmd = &cobra.Command{
 	Use:           "lucene",
 	Short:         "Show detailed Lucene segment and inverted index information",
+	Long:          "Inspect Lucene statistics for the cluster or select one index with --name.",
+	Example:       "  escope lucene --name products",
+	Args:          cobra.NoArgs,
 	SilenceErrors: true,
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		client := elastic.NewClientWrapper(connection.GetClient())
 		luceneService := services.NewLuceneService(client)
 
@@ -32,30 +32,18 @@ var luceneCmd = &cobra.Command{
 
 		if indexName != "" {
 			// Fetch stats for specific index (works with both alias and real index name)
-			stat, err := util.ExecuteWithTimeout(func() (*models.LuceneStats, error) {
-				return luceneService.GetLuceneStatsForIndex(context.Background(), indexName)
+			stat, err := util.ExecuteWithTimeout(func(ctx context.Context) (*models.LuceneStats, error) {
+				return luceneService.GetLuceneStatsForIndex(ctx, indexName)
 			})
 			if err != nil {
-				if errors.Is(err, context.DeadlineExceeded) {
-					fmt.Printf("Lucene stats fetch failed: %s\n", constants.MsgTimeoutGeneric)
-				} else {
-					fmt.Printf("Lucene stats fetch failed: %v\n", err)
-				}
-				return
+				return err
 			}
 			filteredStats = append(filteredStats, *stat)
 		} else {
 			// Fetch all indices
-			luceneStats, err := util.ExecuteWithTimeout(func() ([]models.LuceneStats, error) {
-				return luceneService.GetLuceneStats(context.Background())
-			})
+			luceneStats, err := util.ExecuteWithTimeout(luceneService.GetLuceneStats)
 			if err != nil {
-				if errors.Is(err, context.DeadlineExceeded) {
-					fmt.Printf("Lucene stats fetch failed: %s\n", constants.MsgTimeoutGeneric)
-				} else {
-					fmt.Printf("Lucene stats fetch failed: %v\n", err)
-				}
-				return
+				return err
 			}
 
 			// Filter out system indices
@@ -109,6 +97,7 @@ var luceneCmd = &cobra.Command{
 				}
 			}
 		}
+		return nil
 	},
 }
 

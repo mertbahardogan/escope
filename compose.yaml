@@ -1,0 +1,80 @@
+name: escope
+
+x-node: &node
+  image: docker.elastic.co/elasticsearch/elasticsearch:9.2.1
+  mem_limit: 1536m
+  cpus: 2
+  configs:
+    - source: elasticsearch
+      target: /usr/share/elasticsearch/config/elasticsearch.yml
+  healthcheck:
+    test: ["CMD", "curl", "-fsS", "http://localhost:9200/_cluster/health?wait_for_nodes=2&wait_for_status=yellow&timeout=3s"]
+    interval: 10s
+    timeout: 5s
+    retries: 10
+    start_period: 45s
+
+services:
+  catalog-a:
+    <<: *node
+    networks: [catalog]
+    command: [eswrapper, -Ecluster.name=escope-catalog, -Enode.name=catalog-a, "-Ediscovery.seed_hosts=catalog-a,catalog-b", "-Ecluster.initial_master_nodes=catalog-a,catalog-b"]
+    ports: ["127.0.0.1:19200:9200"]
+    volumes: [catalog-a:/usr/share/elasticsearch/data]
+  catalog-b:
+    <<: *node
+    networks: [catalog]
+    command: [eswrapper, -Ecluster.name=escope-catalog, -Enode.name=catalog-b, "-Ediscovery.seed_hosts=catalog-a,catalog-b", "-Ecluster.initial_master_nodes=catalog-a,catalog-b"]
+    volumes: [catalog-b:/usr/share/elasticsearch/data]
+  events-a:
+    <<: *node
+    networks: [events]
+    command: [eswrapper, -Ecluster.name=escope-events, -Enode.name=events-a, "-Ediscovery.seed_hosts=events-a,events-b", "-Ecluster.initial_master_nodes=events-a,events-b"]
+    ports: ["127.0.0.1:19201:9200"]
+    volumes: [events-a:/usr/share/elasticsearch/data]
+  events-b:
+    <<: *node
+    networks: [events]
+    command: [eswrapper, -Ecluster.name=escope-events, -Enode.name=events-b, "-Ediscovery.seed_hosts=events-a,events-b", "-Ecluster.initial_master_nodes=events-a,events-b"]
+    volumes: [events-b:/usr/share/elasticsearch/data]
+  traffic:
+    image: python:3.13-alpine
+    profiles: [sample]
+    networks: [catalog, events]
+    depends_on:
+      catalog-a:
+        condition: service_healthy
+      catalog-b:
+        condition: service_healthy
+      events-a:
+        condition: service_healthy
+      events-b:
+        condition: service_healthy
+    user: nobody
+    init: true
+    read_only: true
+    mem_limit: 96m
+    cpus: 0.5
+    volumes: [./scripts/sample_traffic.py:/sample_traffic.py:ro]
+    command: [python, -u, /sample_traffic.py]
+
+configs:
+  elasticsearch:
+    content: |
+      network.host: 0.0.0.0
+      xpack.security.enabled: false
+      xpack.ml.enabled: false
+      ingest.geoip.downloader.enabled: false
+      cluster.routing.allocation.disk.watermark.low: 4gb
+      cluster.routing.allocation.disk.watermark.high: 3gb
+      cluster.routing.allocation.disk.watermark.flood_stage: 2gb
+
+networks:
+  catalog:
+  events:
+
+volumes:
+  catalog-a:
+  catalog-b:
+  events-a:
+  events-b:

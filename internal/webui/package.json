@@ -1,0 +1,8 @@
+{
+  "name": "escope-dashboard-tests",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "jsdom": "31.3.0"
+  }
+}

@@ -37,9 +37,7 @@ func (f *GenericTableFormatter) FormatReport(title string, sections []ReportSect
 
 	for _, section := range sections {
 		allLines = append(allLines, section.Title)
-		for _, item := range section.Items {
-			allLines = append(allLines, item)
-		}
+		allLines = append(allLines, section.Items...)
 		if len(section.Items) > 0 {
 			allLines = append(allLines, "")
 		}

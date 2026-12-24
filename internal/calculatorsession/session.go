@@ -6,11 +6,12 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/mertbahardogan/escope/internal/calculator"
 	"github.com/mertbahardogan/escope/internal/config"
 	"github.com/mertbahardogan/escope/internal/connection"
 )
 
-const fieldCount = 10
+const fieldCount = calculator.FieldCount
 
 // State is calculator-only data (no host field; host is connection.CurrentHost()).
 type State struct {
@@ -35,7 +36,7 @@ func ReadState() (*State, bool) {
 		return nil, false
 	}
 	c := merged.Calculator
-	fields := migrateCalculatorFields(c.Fields)
+	fields := MigrateFields(c.Fields)
 	if fields == nil || len(fields) != fieldCount {
 		return nil, false
 	}
@@ -50,9 +51,14 @@ func ReadState() (*State, bool) {
 	return &State{Fields: fields, Focus: focus, Scroll: scroll}, true
 }
 
-func migrateCalculatorFields(raw []string) []string {
+func MigrateFields(raw []string) []string {
 	if len(raw) == 0 {
 		return nil
+	}
+	if len(raw) == calculator.DimensionsField {
+		fields := calculator.DefaultFields()
+		copy(fields, raw)
+		return normalizeFields(fields)
 	}
 	if len(raw) == fieldCount {
 		return normalizeFields(raw)
@@ -62,7 +68,7 @@ func migrateCalculatorFields(raw []string) []string {
 			raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
 			raw[10], raw[11],
 		}
-		return normalizeFields(out)
+		return MigrateFields(out)
 	}
 	if len(raw) == 9 {
 		total := atoiDef(raw[0], 3)
@@ -91,7 +97,7 @@ func migrateCalculatorFields(raw []string) []string {
 			"64",
 			"2000",
 		}
-		return normalizeFields(out)
+		return MigrateFields(out)
 	}
 	return normalizeFields(raw)
 }
@@ -149,7 +155,7 @@ func Write(st *State) error {
 		return errors.New("no Elasticsearch host configured")
 	}
 	canon := config.CanonicalSessionHostKey(raw)
-	fields := migrateCalculatorFields(st.Fields)
+	fields := MigrateFields(st.Fields)
 	if fields == nil || len(fields) != fieldCount {
 		return errors.New("invalid field count")
 	}

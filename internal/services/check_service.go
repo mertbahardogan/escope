@@ -3,14 +3,15 @@ package services
 import (
 	"context"
 	"fmt"
+	"math"
+	"strings"
+	"time"
+
 	"github.com/mertbahardogan/escope/internal/config"
 	"github.com/mertbahardogan/escope/internal/constants"
 	"github.com/mertbahardogan/escope/internal/interfaces"
 	"github.com/mertbahardogan/escope/internal/models"
 	"github.com/mertbahardogan/escope/internal/util"
-	"math"
-	"strconv"
-	"time"
 )
 
 type CheckService interface {
@@ -28,10 +29,11 @@ type CheckService interface {
 }
 
 type checkService struct {
+	traffic         *TrafficWindow
+	cluster         string
 	client          interfaces.ElasticClient
 	nodeService     NodeService
 	segmentsService SegmentsService
-	indexService    IndexService
 }
 
 type indexTrafficRates struct {
@@ -40,11 +42,15 @@ type indexTrafficRates struct {
 }
 
 func NewCheckService(client interfaces.ElasticClient) CheckService {
+	return NewCheckServiceWithTraffic(client, &TrafficWindow{}, constants.EmptyString)
+}
+
+func NewCheckServiceWithTraffic(client interfaces.ElasticClient, traffic *TrafficWindow, cluster string) CheckService {
 	return &checkService{
+		traffic: traffic, cluster: cluster,
 		client:          client,
 		nodeService:     NewNodeService(client),
 		segmentsService: NewSegmentsService(client),
-		indexService:    NewIndexService(client),
 	}
 }
 
@@ -136,6 +142,22 @@ func (s *checkService) GetNodeHealthCheck(ctx context.Context) ([]models.CheckNo
 	return nodeHealths, nil
 }
 
+func catRows(response map[string]any) []map[string]any {
+	switch rows := response[constants.EmptyString].(type) {
+	case []map[string]any:
+		return rows
+	case []any:
+		result := make([]map[string]any, 0, len(rows))
+		for _, value := range rows {
+			if row, ok := value.(map[string]any); ok {
+				result = append(result, row)
+			}
+		}
+		return result
+	}
+	return nil
+}
+
 func (s *checkService) GetShardHealthCheck(ctx context.Context) (*models.ShardHealth, error) {
 	shardsData, err := s.client.GetShards(ctx)
 	if err != nil {
@@ -146,21 +168,17 @@ func (s *checkService) GetShardHealthCheck(ctx context.Context) (*models.ShardHe
 		Timestamp: time.Now(),
 	}
 
-	if shardsList, ok := shardsData[constants.EmptyString].([]interface{}); ok {
-		for _, shardData := range shardsList {
-			if shard, ok := shardData.(map[string]interface{}); ok {
-				state := util.GetStringField(shard, constants.StateField)
-				switch state {
-				case constants.ShardStateStarted:
-					health.StartedShards++
-				case constants.ShardStateInitializing:
-					health.InitializingShards++
-				case constants.ShardStateRelocating:
-					health.RelocatingShards++
-				case constants.ShardStateUnassigned:
-					health.UnassignedShards++
-				}
-			}
+	for _, shard := range catRows(shardsData) {
+		state := util.GetStringField(shard, constants.StateField)
+		switch state {
+		case constants.ShardStateStarted:
+			health.StartedShards++
+		case constants.ShardStateInitializing:
+			health.InitializingShards++
+		case constants.ShardStateRelocating:
+			health.RelocatingShards++
+		case constants.ShardStateUnassigned:
+			health.UnassignedShards++
 		}
 	}
 
@@ -173,10 +191,7 @@ func (s *checkService) GetShardWarningsCheck(ctx context.Context) (*models.Shard
 		return nil, fmt.Errorf(constants.ErrFailedToGetShardInfo, err)
 	}
 
-	var shardsList []map[string]interface{}
-	if shards, ok := shardsData[constants.EmptyString].([]map[string]interface{}); ok {
-		shardsList = shards
-	}
+	shardsList := catRows(shardsData)
 
 	warnings := &models.ShardWarnings{
 		Recommendations: make([]string, 0),
@@ -267,21 +282,17 @@ func (s *checkService) GetIndexHealthCheck(ctx context.Context) ([]models.IndexH
 	}
 
 	var indexHealths []models.IndexHealth
-	if indicesList, ok := indicesData[constants.EmptyString].([]interface{}); ok {
-		for _, indexData := range indicesList {
-			if index, ok := indexData.(map[string]interface{}); ok {
-				health := models.IndexHealth{
-					Timestamp: time.Now(),
-					Name:      util.GetStringField(index, constants.IndexField),
-					Health:    util.GetStringField(index, constants.HealthField),
-					Status:    util.GetStringField(index, constants.StatusField),
-					Docs:      util.GetStringField(index, constants.DocsCountField),
-					Size:      util.GetStringField(index, constants.StoreSizeField),
-					Alias:     util.GetStringField(index, constants.AliasField),
-				}
-				indexHealths = append(indexHealths, health)
-			}
+	for _, index := range catRows(indicesData) {
+		health := models.IndexHealth{
+			Timestamp: time.Now(),
+			Name:      util.GetStringField(index, constants.IndexField),
+			Health:    util.GetStringField(index, constants.HealthField),
+			Status:    util.GetStringField(index, constants.StatusField),
+			Docs:      util.GetStringField(index, constants.DocsCountField),
+			Size:      util.GetStringField(index, constants.StoreSizeField),
+			Alias:     util.GetStringField(index, constants.AliasField),
 		}
+		indexHealths = append(indexHealths, health)
 	}
 
 	return indexHealths, nil
@@ -313,7 +324,7 @@ func (s *checkService) GetResourceUsageCheck(ctx context.Context) (*models.Resou
 				if rolesData, ok := node[constants.RolesField].([]interface{}); ok {
 					for _, role := range rolesData {
 						if roleStr, ok := role.(string); ok {
-							if roleStr == constants.NodeRoleData {
+							if models.IsDataRole(roleStr) {
 								isDataNode = true
 								break
 							}
@@ -332,7 +343,7 @@ func (s *checkService) GetResourceUsageCheck(ctx context.Context) (*models.Resou
 
 				if os, ok := node[constants.OSField].(map[string]interface{}); ok {
 					if cpu, ok := os[constants.CPUField].(map[string]interface{}); ok {
-						if percent, ok := cpu[constants.CPUPercentField].(float64); ok {
+						if percent, ok := cpu[constants.PercentField].(float64); ok {
 							usage.CPUUsage += percent
 							metric.cpuUsage = percent
 						}
@@ -340,8 +351,8 @@ func (s *checkService) GetResourceUsageCheck(ctx context.Context) (*models.Resou
 				}
 
 				if jvm, ok := node[constants.JVMField].(map[string]interface{}); ok {
-					if mem, ok := jvm[constants.JVMMemField].(map[string]interface{}); ok {
-						if heapUsed, ok := mem[constants.HeapUsedPctField].(float64); ok {
+					if mem, ok := jvm[constants.MemField].(map[string]interface{}); ok {
+						if heapUsed, ok := mem[constants.HeapUsedPercentField].(float64); ok {
 							usage.HeapUsage += heapUsed
 							metric.heapUsage = heapUsed
 						}
@@ -408,35 +419,19 @@ func (s *checkService) GetResourceUsageCheck(ctx context.Context) (*models.Resou
 }
 
 func (s *checkService) GetPerformanceCheck(ctx context.Context) (*models.Performance, error) {
-	clusterData, err := s.client.GetClusterStats(ctx)
+	stats, err := s.client.GetLuceneStats(ctx)
 	if err != nil {
-		return nil, fmt.Errorf(constants.ErrClusterStatsRequestFailed, err)
+		return nil, fmt.Errorf(constants.ErrIndexStatsRequestFailed, err)
 	}
-
-	performance := &models.Performance{
-		Timestamp: time.Now(),
+	performance := &models.Performance{Timestamp: time.Now()}
+	s.traffic.sample(s.cluster, performance.Timestamp, stats)
+	for _, total := range parseIndexStatsData(stats) {
+		queries, queryTime, writes, writeTime := extractTrafficMetrics(total)
+		performance.QueryTotal += int64(queries)
+		performance.QueryTimeInMillis += int64(queryTime)
+		performance.IndexTotal += int64(writes)
+		performance.IndexTimeInMillis += int64(writeTime)
 	}
-
-	if indices, ok := clusterData[constants.IndicesField].(map[string]interface{}); ok {
-		if indexing, ok := indices[constants.IndexingField].(map[string]interface{}); ok {
-			if indexTotal, ok := indexing[constants.IndexTotalField].(float64); ok {
-				performance.IndexTotal = int64(indexTotal)
-			}
-			if indexTime, ok := indexing[constants.IndexTimeInMillisField].(float64); ok {
-				performance.IndexTimeInMillis = int64(indexTime)
-			}
-		}
-
-		if search, ok := indices[constants.SearchField].(map[string]interface{}); ok {
-			if queryTotal, ok := search[constants.QueryTotalField].(float64); ok {
-				performance.QueryTotal = int64(queryTotal)
-			}
-			if queryTime, ok := search[constants.QueryTimeInMillisField].(float64); ok {
-				performance.QueryTimeInMillis = int64(queryTime)
-			}
-		}
-	}
-
 	return performance, nil
 }
 
@@ -470,15 +465,15 @@ func (s *checkService) GetSegmentWarningsCheck(ctx context.Context) (*models.Seg
 			warnings.HighSegmentIndices++
 		}
 
-		avgMemPerSeg := int64(0)
-		if seg.SegmentCount > 0 {
-			avgMemPerSeg = seg.SizeBytes / int64(seg.SegmentCount)
+		if seg.SegmentCount <= 0 || seg.StoreBytes <= 0 {
+			continue
 		}
+		averageSize := seg.StoreBytes / int64(seg.SegmentCount)
 
-		if avgMemPerSeg < thresholds.SmallSegmentThreshold {
+		if averageSize < thresholds.SmallSegmentThreshold {
 			warnings.SmallSegmentIndices++
 		}
-		if avgMemPerSeg > thresholds.LargeSegmentThreshold {
+		if averageSize > thresholds.LargeSegmentThreshold {
 			warnings.LargeSegmentIndices++
 		}
 	}
@@ -499,29 +494,15 @@ func (s *checkService) GetScaleWarningsCheck(ctx context.Context) (*models.Scale
 
 	allStatsData, err := s.client.GetIndexStats(ctx, constants.EmptyString)
 	if err != nil {
-		allStatsData = nil
+		return nil, fmt.Errorf(constants.ErrIndexStatsRequestFailed, err)
 	}
 
-	trafficRatesMap := s.parseAllIndexTrafficRates(allStatsData)
+	trafficRatesMap := s.traffic.sample(s.cluster, time.Now(), allStatsData)
 
-	nodesData, _ := s.client.GetNodes(ctx)
-	nodeCount := getNodeCount(nodesData)
-
-	if indicesList, ok := indicesData[constants.EmptyString].([]map[string]interface{}); ok {
-		for _, index := range indicesList {
-			if overScaledIdx := s.processIndexForScale(index, trafficRatesMap, allStatsData, nodeCount); overScaledIdx != nil {
-				warnings.OverScaledIndices = append(warnings.OverScaledIndices, *overScaledIdx)
-				warnings.WarningIssues = append(warnings.WarningIssues, overScaledIdx.WarningMessage)
-			}
-		}
-	} else if indicesList, ok := indicesData[constants.EmptyString].([]interface{}); ok {
-		for _, indexData := range indicesList {
-			if index, ok := indexData.(map[string]interface{}); ok {
-				if overScaledIdx := s.processIndexForScale(index, trafficRatesMap, allStatsData, nodeCount); overScaledIdx != nil {
-					warnings.OverScaledIndices = append(warnings.OverScaledIndices, *overScaledIdx)
-					warnings.WarningIssues = append(warnings.WarningIssues, overScaledIdx.WarningMessage)
-				}
-			}
+	for _, index := range catRows(indicesData) {
+		if overScaledIdx := s.processIndexForScale(index, trafficRatesMap, allStatsData); overScaledIdx != nil {
+			warnings.OverScaledIndices = append(warnings.OverScaledIndices, *overScaledIdx)
+			warnings.WarningIssues = append(warnings.WarningIssues, overScaledIdx.WarningMessage)
 		}
 	}
 
@@ -529,68 +510,18 @@ func (s *checkService) GetScaleWarningsCheck(ctx context.Context) (*models.Scale
 }
 
 // calculateSmartRecommendation uses hybrid scoring to recommend optimal shard count
-func (s *checkService) calculateSmartRecommendation(
-	indexSize int64,
-	trafficRate float64,
-	docCount int64,
-	nodeCount int,
-	currentShards int,
-) models.ShardRecommendation {
-
-	// 1. Size-based recommendation (weight: 0.5)
-	sizeBasedShards := s.calculateShardsBySize(indexSize, nodeCount)
-
-	// 2. Traffic-based recommendation (weight: 0.3)
+func (s *checkService) calculateSmartRecommendation(indexSize int64, trafficRate float64, docCount int64) models.ShardRecommendation {
+	sizeBasedShards := int(math.Ceil(float64(indexSize) / constants.MaxPrimaryShardBytes))
 	trafficBasedShards := s.calculateShardsByTraffic(trafficRate)
-
-	// 3. Document-based recommendation (weight: 0.2)
 	docBasedShards := s.calculateShardsByDocCount(docCount)
-
-	// Check current per-shard size
-	// If ≤60GB per shard, don't use size-based recommendation
-	sizeWeight := constants.SizeWeight
 	trafficWeight := constants.TrafficWeight
-	docWeight := constants.DocCountWeight
-
-	if currentShards > 0 && indexSize > 0 {
-		indexSizeGB := float64(indexSize) / float64(constants.BytesInGB)
-		perShardGB := indexSizeGB / float64(currentShards)
-
-		// If per-shard size is 60GB or less, ignore size-based recommendation
-		if perShardGB <= 60.0 {
-			sizeWeight = 0.0
-			// Redistribute weights: traffic becomes 0.6, doc count becomes 0.4
-			trafficWeight = 0.6
-			docWeight = 0.4
-		}
+	if trafficRate <= 0 {
+		trafficWeight = 0
 	}
-
-	// Calculate weighted average
-	recommended := int(math.Round(
-		float64(sizeBasedShards)*sizeWeight +
-			float64(trafficBasedShards)*trafficWeight +
-			float64(docBasedShards)*docWeight,
-	))
-
-	// Ensure minimum of 1 shard
-	if recommended < 1 {
-		recommended = 1
-	}
-
-	// Don't exceed node count (pointless to have more shards than nodes)
-	if recommended > nodeCount && nodeCount > 0 {
-		recommended = nodeCount
-	}
-
-	// Calculate acceptable range (±40% flexibility)
-	minAcceptable := int(math.Ceil(float64(recommended) * (1.0 - constants.AcceptableRangeFlexibility)))
-	maxAcceptable := int(math.Floor(float64(recommended) * (1.0 + constants.AcceptableRangeFlexibility)))
-
-	if minAcceptable < 1 {
-		minAcceptable = 1
-	}
-
-	// Calculate confidence based on data availability
+	weighted := float64(sizeBasedShards)*constants.SizeWeight + float64(trafficBasedShards)*trafficWeight + float64(docBasedShards)*constants.DocCountWeight
+	recommended := max(sizeBasedShards, int(math.Round(weighted/(constants.SizeWeight+trafficWeight+constants.DocCountWeight))))
+	minAcceptable := max(sizeBasedShards, int(math.Ceil(float64(recommended)*(1-constants.AcceptableRangeFlexibility))))
+	maxAcceptable := int(math.Floor(float64(recommended) * (1 + constants.AcceptableRangeFlexibility)))
 	confidence := s.calculateConfidence(indexSize, trafficRate, docCount)
 
 	// Build reasoning
@@ -612,46 +543,20 @@ func (s *checkService) calculateSmartRecommendation(
 	}
 }
 
-// calculateShardsBySize recommends shards based on index size
-// Only recommends changes if per-shard size exceeds 60GB
-func (s *checkService) calculateShardsBySize(indexSize int64, nodeCount int) int {
-	if indexSize == 0 {
-		return 1
-	}
-
-	indexSizeGB := float64(indexSize) / float64(constants.BytesInGB)
-
-	// Target shard size: 60GB maximum per shard
-	// Only flag as issue if current shards result in >60GB per shard
-	targetShardSizeGB := 60.0
-	optimalShards := int(math.Ceil(indexSizeGB / targetShardSizeGB))
-
-	// Minimum 1 shard
-	if optimalShards < 1 {
-		optimalShards = 1
-	}
-
-	// Don't recommend more shards than nodes
-	if nodeCount > 0 && optimalShards > nodeCount {
-		optimalShards = nodeCount
-	}
-
-	return optimalShards
-}
-
 func (s *checkService) calculateShardsByTraffic(trafficRate float64) int {
 	if trafficRate == 0 {
 		return 1 // Default to 1 shard for no traffic
 	}
 
 	// Use existing traffic-based logic but more conservative
-	if trafficRate < constants.LowRateThreshold {
+	switch {
+	case trafficRate < constants.LowRateThreshold:
 		return 1
-	} else if trafficRate < constants.MediumRateThreshold {
+	case trafficRate < constants.MediumRateThreshold:
 		return 2
-	} else if trafficRate < constants.HighRateThreshold {
+	case trafficRate < constants.HighRateThreshold:
 		return 4
-	} else if trafficRate < constants.VeryHighRateThreshold {
+	case trafficRate < constants.VeryHighRateThreshold:
 		return 8
 	}
 
@@ -702,29 +607,28 @@ func (s *checkService) buildRecommendationReasoning(
 
 	if indexSize > 0 {
 		sizeGB := float64(indexSize) / float64(constants.BytesInGB)
-		reasons = append(reasons, fmt.Sprintf("Size: %.1fGB→%d shards", sizeGB, sizeShards))
+		reasons = append(reasons, fmt.Sprintf("%.1f GiB of data → %d shards", sizeGB, sizeShards))
 	}
 
 	if trafficRate > 0 {
-		reasons = append(reasons, fmt.Sprintf("Traffic: %.1freq/s→%d shards", trafficRate, trafficShards))
+		reasons = append(reasons, fmt.Sprintf("%.1f ops/s → %d shards", trafficRate, trafficShards))
 	}
 
 	if docCount > 0 {
-		reasons = append(reasons, fmt.Sprintf("Docs: %dM→%d shards", docCount/1000000, docShards))
+		reasons = append(reasons, fmt.Sprintf("%d documents → %d shards", docCount, docShards))
 	}
 
 	if len(reasons) == 0 {
 		return "Minimal data available"
 	}
 
-	return "Based on " + fmt.Sprintf("%s", reasons[0])
+	return "Based on " + strings.Join(reasons, ", ")
 }
 
 func (s *checkService) processIndexForScale(
 	index map[string]interface{},
 	trafficRatesMap map[string]indexTrafficRates,
 	allStatsData map[string]interface{},
-	nodeCount int,
 ) *models.OverScaledIndex {
 	indexName := util.GetStringField(index, constants.IndexField)
 	if util.IsSystemIndex(indexName) {
@@ -733,117 +637,32 @@ func (s *checkService) processIndexForScale(
 	primaryShards := util.GetIntField(index, constants.PrimaryField)
 	replicaShards := util.GetIntField(index, constants.ReplicaField)
 
-	// Parse as string if int parsing failed
-	if primaryShards == 0 {
-		if priStr := util.GetStringField(index, constants.PrimaryField); priStr != "" {
-			if pri, err := strconv.Atoi(priStr); err == nil {
-				primaryShards = pri
-			}
-		}
-	}
-	if replicaShards == 0 {
-		if repStr := util.GetStringField(index, constants.ReplicaField); repStr != "" {
-			if rep, err := strconv.Atoi(repStr); err == nil {
-				replicaShards = rep
-			}
-		}
-	}
-
-	totalShards := primaryShards * (replicaShards + 1)
-
-	// Get index size and doc count from stats
 	indexSize, docCount := getIndexSizeAndDocCount(indexName, allStatsData)
-
-	// Skip very small indices (less than 1GB)
-	if indexSize < constants.MinIndexSizeForCheck {
+	if primaryShards <= 0 || indexSize < constants.MinIndexSizeForCheck || float64(indexSize)/float64(primaryShards) <= constants.MaxPrimaryShardBytes {
 		return nil
 	}
-
-	// Check per-shard size: if ≤60GB, no scale warning needed (size is acceptable)
-	if primaryShards > 0 && indexSize > 0 {
-		indexSizeGB := float64(indexSize) / float64(constants.BytesInGB)
-		perShardGB := indexSizeGB / float64(primaryShards)
-
-		// If per-shard size is 60GB or less, skip all scale warnings
-		if perShardGB <= 60.0 {
-			return nil
-		}
-	}
-
-	// Get traffic rates
-	var searchRate, indexRate float64
-	if rates, ok := trafficRatesMap[indexName]; ok {
-		searchRate = rates.searchRate
-		indexRate = rates.indexRate
-	}
-	combinedRate := searchRate + indexRate
-
-	// Calculate smart recommendation using hybrid scoring
-	recommendation := s.calculateSmartRecommendation(indexSize, combinedRate, docCount, nodeCount, primaryShards)
-
-	// Check if within acceptable range - if so, no warning needed
-	if primaryShards >= recommendation.MinAcceptable && primaryShards <= recommendation.MaxAcceptable {
-		return nil
-	}
-
-	// All scale issues are treated as warnings
-	severity := constants.SeverityWarning
-
-	// Determine warning type based on current vs recommended
-	var warningType string
-	var warningMessage string
-
-	if primaryShards > recommendation.MaxAcceptable {
-		warningType = constants.WarningTypeOverScaled
-		warningMessage = fmt.Sprintf(
-			"%s has %d primary shards (recommended: %d, acceptable range: %d-%d) [%s confidence] - %s",
-			indexName, primaryShards, recommendation.Recommended,
-			recommendation.MinAcceptable, recommendation.MaxAcceptable,
-			s.confidenceLabel(recommendation.Confidence), recommendation.Reasoning,
-		)
-	} else if primaryShards < recommendation.MinAcceptable {
-		warningType = constants.WarningTypeUnderScaled
-		warningMessage = fmt.Sprintf(
-			"%s has %d primary shards (recommended: %d, acceptable range: %d-%d) [%s confidence] - %s",
-			indexName, primaryShards, recommendation.Recommended,
-			recommendation.MinAcceptable, recommendation.MaxAcceptable,
-			s.confidenceLabel(recommendation.Confidence), recommendation.Reasoning,
-		)
-	}
-
-	// Check replicas separately
-	if replicaShards > constants.MaxAcceptableReplicaCount {
-		if warningType == "" {
-			warningType = constants.WarningTypeOverReplicated
-			warningMessage = fmt.Sprintf("%s has %d replicas (optimal: %d)",
-				indexName, replicaShards, constants.OptimalReplicaCount)
-		}
-	} else if replicaShards < 1 {
-		if warningType == "" {
-			warningType = constants.WarningTypeUnderReplicated
-			warningMessage = fmt.Sprintf("%s has no replicas (optimal: %d)",
-				indexName, constants.OptimalReplicaCount)
-		}
-	}
-
-	// If no warning, return nil
-	if warningType == "" {
-		return nil
-	}
+	rates := trafficRatesMap[indexName]
+	recommendation := s.calculateSmartRecommendation(indexSize, rates.searchRate+rates.indexRate, docCount)
+	warningMessage := fmt.Sprintf(
+		"%s has %d primary shards (recommended: %d, acceptable range: %d-%d) [%s confidence] - %s",
+		indexName, primaryShards, recommendation.Recommended,
+		recommendation.MinAcceptable, recommendation.MaxAcceptable,
+		s.confidenceLabel(recommendation.Confidence), recommendation.Reasoning,
+	)
 
 	return &models.OverScaledIndex{
 		Name:           indexName,
 		PrimaryShards:  primaryShards,
 		ReplicaShards:  replicaShards,
-		TotalShards:    totalShards,
+		TotalShards:    primaryShards * (replicaShards + 1),
 		IndexSize:      indexSize,
 		DocCount:       docCount,
-		SearchRate:     searchRate,
-		IndexRate:      indexRate,
-		WarningType:    warningType,
+		SearchRate:     rates.searchRate,
+		IndexRate:      rates.indexRate,
+		WarningType:    constants.WarningTypeUnderScaled,
 		WarningMessage: warningMessage,
 		Recommendation: recommendation,
-		Severity:       severity,
+		Severity:       constants.SeverityWarning,
 	}
 }
 
@@ -854,29 +673,6 @@ func (s *checkService) confidenceLabel(confidence float64) string {
 		return "MEDIUM"
 	}
 	return "LOW"
-}
-
-func (s *checkService) parseAllIndexTrafficRates(statsData map[string]interface{}) map[string]indexTrafficRates {
-	result := make(map[string]indexTrafficRates)
-
-	if statsData == nil {
-		return result
-	}
-
-	indexStats := parseIndexStatsData(statsData)
-	for indexName, total := range indexStats {
-		queryTotal, queryTimeMs, indexTotal, indexTimeMs := extractTrafficMetrics(total)
-
-		searchRate := calculateTrafficRate(queryTotal, queryTimeMs)
-		indexRate := calculateTrafficRate(indexTotal, indexTimeMs)
-
-		result[indexName] = indexTrafficRates{
-			searchRate: searchRate,
-			indexRate:  indexRate,
-		}
-	}
-
-	return result
 }
 
 func parseNodeHealth(nodeID string, node map[string]interface{}) models.CheckNodeHealth {
@@ -916,33 +712,16 @@ func (s *checkService) GetIndicesWithoutAliasInfo(ctx context.Context) ([]string
 
 	var indicesWithoutAlias []string
 
-	if indicesList, ok := indicesData[constants.EmptyString].([]map[string]interface{}); ok {
-		for _, index := range indicesList {
-			indexName := util.GetStringField(index, constants.IndexField)
-			alias := util.GetStringField(index, constants.AliasField)
+	for _, index := range catRows(indicesData) {
+		indexName := util.GetStringField(index, constants.IndexField)
+		alias := util.GetStringField(index, constants.AliasField)
 
-			if util.IsSystemIndex(indexName) {
-				continue
-			}
-
-			if alias == constants.EmptyString || alias == constants.DashString {
-				indicesWithoutAlias = append(indicesWithoutAlias, indexName)
-			}
+		if util.IsSystemIndex(indexName) {
+			continue
 		}
-	} else if indicesList, ok := indicesData[constants.EmptyString].([]interface{}); ok {
-		for _, indexData := range indicesList {
-			if index, ok := indexData.(map[string]interface{}); ok {
-				indexName := util.GetStringField(index, constants.IndexField)
-				alias := util.GetStringField(index, constants.AliasField)
 
-				if util.IsSystemIndex(indexName) {
-					continue
-				}
-
-				if alias == constants.EmptyString || alias == constants.DashString {
-					indicesWithoutAlias = append(indicesWithoutAlias, indexName)
-				}
-			}
+		if alias == constants.EmptyString || alias == constants.DashString {
+			indicesWithoutAlias = append(indicesWithoutAlias, indexName)
 		}
 	}
 

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>escope · Cluster topology</title>
+  <link rel="icon" href="logo.svg">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="tools.css">
+  <link rel="stylesheet" href="threads.css">
+  <link rel="stylesheet" href="signals.css">
+  <link rel="stylesheet" href="pressure.css">
+  <link rel="stylesheet" href="jvm.css">
+  <link rel="stylesheet" href="tasks.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header>
+    <button class="brand" data-cluster="all" title="All clusters" aria-label="escope · All clusters"><img alt="" src="logo.svg">escope</button>
+    <div class="picker">
+      <button id="cluster" class="control" aria-haspopup="true" aria-expanded="false">Clusters</button>
+      <div id="clusters" class="menu" hidden></div>
+    </div>
+    <nav aria-label="Workspace"></nav>
+    <div class="actions">
+      <div id="sample-status" role="status"></div>
+      <div class="refresh control">
+        <button id="refresh" title="Refresh now" aria-label="Refresh now"></button>
+        <label id="interval"></label>
+      </div>
+    </div>
+  </header>
+  <div id="message" role="status"></div>
+  <main>
+    <section id="topology">
+      <div id="map">
+        <div class="toolbar">
+          <button class="control" id="return" data-cluster="all" hidden></button>
+          <div class="search">
+            <span id="lens"></span>
+            <input id="query" type="search" placeholder="Search nodes, indices..." aria-label="Find a node, index or shard" autocomplete="off">
+            <kbd>/</kbd>
+            <div class="menu" id="results" hidden></div>
+          </div>
+          <div class="picker">
+            <button class="control" id="filter" aria-haspopup="true" aria-expanded="false"></button>
+            <div class="menu" id="filters" hidden></div>
+          </div>
+          <label class="control" id="metric"></label>
+          <label class="control" id="health-filter" hidden></label>
+        </div>
+        <div id="crumbs"></div>
+        <div id="viewport" aria-label="Topology graph">
+          <div id="scene"></div>
+        </div>
+        <div class="tools">
+          <div id="legend"></div>
+          <div id="zoom" class="control"></div>
+          <button class="control" id="expand" aria-label="Expand graph" title="Expand graph"></button>
+        </div>
+      </div>
+      <div id="charts"></div>
+    </section>
+    <aside id="details" aria-label="Selection details"></aside>
+    <section id="explorer" hidden></section>
+    <section id="workbench" hidden></section>
+  </main>
+  <dialog id="dialog"></dialog>
+</body>
+</html>

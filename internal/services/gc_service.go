@@ -3,11 +3,12 @@ package services
 import (
 	"context"
 	"fmt"
+	"time"
+
 	"github.com/mertbahardogan/escope/internal/constants"
 	"github.com/mertbahardogan/escope/internal/interfaces"
 	"github.com/mertbahardogan/escope/internal/models"
 	"github.com/mertbahardogan/escope/internal/util"
-	"time"
 )
 
 type GCService interface {
@@ -76,7 +77,11 @@ func (s *gcService) parseNodeGCInfo(nodeID string, nodeData map[string]interface
 		gcInfo.NodeName = name
 	}
 
+	uptime := time.Hour.Seconds()
 	if jvm, ok := nodeData[constants.JVMField].(map[string]interface{}); ok {
+		if ms, ok := jvm[constants.JVMUptimeField].(float64); ok && ms > 0 {
+			uptime = ms / constants.MillisecondsToSeconds
+		}
 		if mem, ok := jvm[constants.MemField].(map[string]interface{}); ok {
 			s.parseMemorySpaces(gcInfo, mem)
 		}
@@ -84,7 +89,7 @@ func (s *gcService) parseNodeGCInfo(nodeID string, nodeData map[string]interface
 			s.parseGCMetrics(gcInfo, collectors)
 		}
 	}
-	s.calculatePerformance(gcInfo)
+	s.calculatePerformance(gcInfo, uptime)
 
 	return gcInfo, nil
 }
@@ -122,11 +127,12 @@ func (s *gcService) parseMemorySpaces(gcInfo *models.GCInfo, mem map[string]inte
 func (s *gcService) parseHeapPools(gcInfo *models.GCInfo, pools map[string]interface{}) {
 	for poolName, poolData := range pools {
 		if pool, ok := poolData.(map[string]interface{}); ok {
-			if isEdenPool(poolName) {
+			switch {
+			case isEdenPool(poolName):
 				s.parsePoolMetrics(&gcInfo.EdenSpace, pool)
-			} else if isSurvivorPool(poolName) {
+			case isSurvivorPool(poolName):
 				s.parsePoolMetrics(&gcInfo.SurvivorSpace, pool)
-			} else if isOldPool(poolName) {
+			case isOldPool(poolName):
 				s.parsePoolMetrics(&gcInfo.OldGeneration, pool)
 			}
 		}
@@ -139,7 +145,7 @@ func (s *gcService) parsePoolMetrics(space *models.MemorySpace, pool map[string]
 		space.UsedStr = util.FormatBytes(int64(used))
 	}
 
-	if max, ok := pool[constants.HeapMaxInBytesField].(float64); ok {
+	if max, ok := pool[constants.MaxInBytesField].(float64); ok {
 		space.Max = int64(max)
 		space.MaxStr = util.FormatBytes(int64(max))
 	}
@@ -165,11 +171,12 @@ func (s *gcService) parseGCMetrics(gcInfo *models.GCInfo, collectors map[string]
 	if collectorsData, ok := collectors[constants.CollectorsField].(map[string]interface{}); ok {
 		for collectorName, collector := range collectorsData {
 			if collectorData, ok := collector.(map[string]interface{}); ok {
-				if isYoungGC(collectorName) {
+				switch {
+				case isYoungGC(collectorName):
 					s.parseCollectorMetrics(&gcInfo.YoungGC, collectorData)
-				} else if isOldGC(collectorName) {
+				case isOldGC(collectorName):
 					s.parseCollectorMetrics(&gcInfo.OldGC, collectorData)
-				} else if isFullGC(collectorName) {
+				case isFullGC(collectorName):
 					s.parseCollectorMetrics(&gcInfo.FullGC, collectorData)
 				}
 			}
@@ -207,8 +214,7 @@ func (s *gcService) parseCollectorMetrics(metrics *models.GCMetrics, collectorDa
 	}
 }
 
-func (s *gcService) calculatePerformance(gcInfo *models.GCInfo) {
-	uptime := time.Hour.Seconds()
+func (s *gcService) calculatePerformance(gcInfo *models.GCInfo, uptime float64) {
 	totalGC := gcInfo.YoungGC.Count + gcInfo.OldGC.Count + gcInfo.FullGC.Count
 
 	if uptime > 0 {
@@ -242,11 +248,12 @@ func isFullGC(collectorName string) bool {
 }
 
 func calculateMemoryPressure(heapPercent float64) string {
-	if heapPercent < constants.LowMemoryPressure {
+	switch {
+	case heapPercent < constants.LowMemoryPressure:
 		return constants.MemoryPressureLow
-	} else if heapPercent < constants.MediumMemoryPressure {
+	case heapPercent < constants.MediumMemoryPressure:
 		return constants.MemoryPressureMedium
-	} else {
+	default:
 		return constants.MemoryPressureHigh
 	}
 }

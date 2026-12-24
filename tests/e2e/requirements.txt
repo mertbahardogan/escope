@@ -1,0 +1,2 @@
+playwright==1.62.0
+pexpect==4.9.0

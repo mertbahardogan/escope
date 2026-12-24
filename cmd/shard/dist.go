@@ -1,9 +1,8 @@
 package shard
 
 import (
-	"context"
-	"errors"
 	"fmt"
+
 	"github.com/mertbahardogan/escope/internal/connection"
 	"github.com/mertbahardogan/escope/internal/constants"
 	"github.com/mertbahardogan/escope/internal/elastic"
@@ -17,37 +16,24 @@ import (
 var distributionCmd = &cobra.Command{
 	Use:                "dist",
 	Short:              "Show shard distribution analysis across nodes",
+	Long:               "Compare shard counts and storage across Elasticsearch nodes.",
+	Example:            "  escope shard dist",
+	Args:               cobra.NoArgs,
 	SilenceErrors:      true,
 	DisableSuggestions: true,
-	Run: func(cmd *cobra.Command, args []string) {
-		ctx := context.Background()
-
+	RunE: func(cmd *cobra.Command, args []string) error {
 		client := elastic.NewClientWrapper(connection.GetClient())
 		shardService := services.NewShardService(client)
 		nodeService := services.NewNodeService(client)
 
-		shards, err := util.ExecuteWithTimeout(func() ([]models.ShardInfo, error) {
-			return shardService.GetAllShardInfos(ctx)
-		})
+		shards, err := util.ExecuteWithTimeout(shardService.GetAllShardInfos)
 		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
-				fmt.Printf("Shard info fetch failed: %s\n", constants.MsgTimeoutGeneric)
-			} else {
-				fmt.Printf("Shard info fetch failed: %v\n", err)
-			}
-			return
+			return err
 		}
 
-		nodesInfo, err := util.ExecuteWithTimeout(func() ([]models.NodeInfo, error) {
-			return nodeService.GetNodesInfo(ctx)
-		})
+		nodesInfo, err := util.ExecuteWithTimeout(nodeService.GetNodesInfo)
 		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
-				fmt.Printf("Node info fetch failed: %s\n", constants.MsgTimeoutGeneric)
-			} else {
-				fmt.Printf("Node info fetch failed: %v\n", err)
-			}
-			return
+			return err
 		}
 		ipToName := make(map[string]string)
 		for _, node := range nodesInfo {
@@ -104,6 +90,7 @@ var distributionCmd = &cobra.Command{
 			tableRows = append(tableRows, row)
 		}
 		fmt.Print(formatter.FormatTable(headers, tableRows))
+		return nil
 	},
 }
 

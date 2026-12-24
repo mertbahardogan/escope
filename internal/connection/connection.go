@@ -2,6 +2,7 @@ package connection
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -15,10 +16,11 @@ import (
 )
 
 type Config struct {
-	Host     string
-	Username string
-	Password string
-	Secure   bool
+	DisplayName string
+	Host        string
+	Username    string
+	Password    string
+	Secure      bool
 }
 
 var (
@@ -66,6 +68,12 @@ func LoadConfigFromFile(alias string) error {
 	cfg, err := config.LoadHost(alias)
 	if err != nil {
 		return err
+	}
+	if cfg.Host == constants.EmptyString {
+		return fmt.Errorf("host is required")
+	}
+	if !config.ValidHost(cfg.Host) {
+		return errors.New(constants.WebBadHost)
 	}
 	SetConfig(Config(cfg))
 	return nil
@@ -118,6 +126,9 @@ func TestConnection(cfg Config, timeoutSeconds int) error {
 		return fmt.Errorf("host is required")
 	}
 
+	if !config.ValidHost(cfg.Host) {
+		return errors.New(constants.WebBadHost)
+	}
 	tempClient := elastic.NewClient(cfg.Host, cfg.Username, cfg.Password, cfg.Secure)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSeconds)*time.Second)
@@ -160,24 +171,16 @@ func ApplyPersistentConnection(cmd *cobra.Command) error {
 	}
 
 	if aliasFlag != constants.EmptyString {
-		saved := GetSavedConfig(aliasFlag)
-		if saved.Host == constants.EmptyString {
-			fmt.Printf("Error: Host alias '%s' not found. Available aliases:\n", aliasFlag)
-			aliases, err := ListSavedConfigs()
-			if err == nil && len(aliases) > 0 {
-				for _, a := range aliases {
-					fmt.Printf("  - %s\n", a)
-				}
-			} else {
-				fmt.Println("No hosts configured. Use 'escope config --help' to set up hosts.")
-			}
-			return fmt.Errorf("host alias '%s' not found", aliasFlag)
+		if err := LoadConfigFromFile(aliasFlag); err != nil {
+			return fmt.Errorf("cannot load host alias %q: %w", aliasFlag, err)
 		}
-		SetConfig(saved)
 		return nil
 	}
 
 	if hostFlag != constants.EmptyString {
+		if !config.ValidHost(hostFlag) {
+			return errors.New(constants.WebBadHost)
+		}
 		SetConfig(Config{
 			Host:     hostFlag,
 			Username: usernameFlag,
@@ -187,43 +190,23 @@ func ApplyPersistentConnection(cmd *cobra.Command) error {
 		return nil
 	}
 
-	aliases, err := ListSavedConfigs()
-	if err != nil || len(aliases) == 0 {
-		fmt.Println(constants.ErrNoConfigurationFound)
-		fmt.Println(constants.MsgPleaseSetConfiguration)
-		fmt.Println(constants.MsgConfigSetExample)
-		fmt.Println("")
-		fmt.Println(constants.MsgExampleHeader)
-		fmt.Println(constants.MsgConfigSetLocalhost)
-		fmt.Println(constants.MsgConfigSetSecure)
-		fmt.Println("")
-		fmt.Println(constants.MsgUseFlagsDirectly)
-		fmt.Println(constants.MsgUseFlagsExample)
-		return fmt.Errorf("no configuration found")
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("cannot load host configuration: %w", err)
 	}
-
-	activeHost, err := GetActiveHost()
-	if err != nil || activeHost == constants.EmptyString {
-		fmt.Println("Error: No active host set.")
-		fmt.Println("Available hosts:")
-		for _, a := range aliases {
-			fmt.Printf("  - %s\n", a)
-		}
-		fmt.Println("")
-		fmt.Println("Use 'escope config switch <alias>' to set an active host.")
-		return fmt.Errorf("no active host set")
+	if len(cfg.Hosts) == 0 {
+		return fmt.Errorf("%s\n%s\n%s", constants.ErrNoConfigurationFound, constants.MsgPleaseSetConfiguration, constants.MsgConfigSetExample)
 	}
-
-	saved := GetSavedConfig(activeHost)
-	if saved.Host == constants.EmptyString {
-		fmt.Printf("Error: Active host '%s' not found. Available hosts:\n", activeHost)
-		for _, a := range aliases {
-			fmt.Printf("  - %s\n", a)
-		}
-		fmt.Println("")
-		fmt.Println("Use 'escope config switch <alias>' to set an active host.")
-		return fmt.Errorf("active host '%s' not found", activeHost)
+	if cfg.ActiveHost == constants.EmptyString {
+		return fmt.Errorf("no active host set. Use 'escope config switch <alias>' to select one")
 	}
-	SetConfig(saved)
+	saved, ok := cfg.Hosts[cfg.ActiveHost]
+	if !ok || saved.Host == constants.EmptyString {
+		return fmt.Errorf("active host %q not found. Use 'escope config switch <alias>' to select one", cfg.ActiveHost)
+	}
+	if !config.ValidHost(saved.Host) {
+		return errors.New(constants.WebBadHost)
+	}
+	SetConfig(Config(saved))
 	return nil
 }

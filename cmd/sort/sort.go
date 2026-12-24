@@ -4,20 +4,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+
 	"github.com/mertbahardogan/escope/internal/connection"
 	"github.com/mertbahardogan/escope/internal/constants"
 	"github.com/mertbahardogan/escope/internal/elastic"
 	"github.com/mertbahardogan/escope/internal/models"
 	"github.com/mertbahardogan/escope/internal/ui"
 	"github.com/mertbahardogan/escope/internal/util"
-	"strconv"
-	"strings"
 
 	"github.com/spf13/cobra"
 )
 
 type CommandConfig struct {
-	Headers     []string
 	FieldMap    map[string]string
 	FetchFunc   func(string, string) (interface{}, error)
 	DisplayFunc func(interface{})
@@ -25,17 +27,18 @@ type CommandConfig struct {
 
 func NewSortCommand(parentCmd *cobra.Command, commandType string) *cobra.Command {
 	sortCmd := &cobra.Command{
-		Use:   "sort [field] [direction]",
-		Short: "Sort data by specified field",
-		Long:  generateSortHelp(commandType),
-		Args:  cobra.RangeArgs(1, 2),
-		Run: func(cmd *cobra.Command, args []string) {
+		Use:     "sort [field] [direction]",
+		Short:   "Sort data by specified field",
+		Long:    generateSortHelp(commandType),
+		Example: fmt.Sprintf("  escope %s sort size asc", commandType),
+		Args:    cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
 			field := args[0]
 			direction := "desc"
 			if len(args) > 1 {
 				direction = args[1]
 			}
-			runSortCommand(commandType, field, direction)
+			return runSortCommand(commandType, field, direction)
 		},
 	}
 
@@ -46,7 +49,6 @@ func NewSortCommand(parentCmd *cobra.Command, commandType string) *cobra.Command
 func getCommandConfigs() map[string]CommandConfig {
 	return map[string]CommandConfig{
 		"shard": {
-			Headers: []string{"Index", "Shard", "Pri/Rep", "State", "Node IP", "Node Name", "Store"},
 			FieldMap: map[string]string{
 				"index": "index",
 				"shard": "shard",
@@ -58,7 +60,6 @@ func getCommandConfigs() map[string]CommandConfig {
 			DisplayFunc: displayShardTable,
 		},
 		"index": {
-			Headers: []string{"Health", "Status", "Primary", "Replica", "Docs Count", "Store Size", "Alias", "Index"},
 			FieldMap: map[string]string{
 				"health":  "health",
 				"status":  "status",
@@ -82,58 +83,36 @@ func generateSortHelp(commandType string) string {
 		return fmt.Sprintf("Sort command not implemented for: %s", commandType)
 	}
 
-	headers := config.Headers
-
-	var help strings.Builder
-	help.WriteString(fmt.Sprintf("Sort %s data by a specific field.\n\n", commandType))
-	help.WriteString("Usage:\n")
-	help.WriteString(fmt.Sprintf("  escope %s sort <field> [direction]\n\n", commandType))
-	help.WriteString("Arguments:\n")
-	help.WriteString("  field     Field to sort by (see available fields below)\n")
-	help.WriteString("  direction Sorting direction: asc (ascending) or desc (descending) [default: desc]\n\n")
-	help.WriteString("Available fields:\n")
-
-	for _, header := range headers {
-		help.WriteString(fmt.Sprintf("  • %s\n", header))
-	}
-
-	help.WriteString("\nExamples:\n")
-	help.WriteString(fmt.Sprintf("  escope %s sort size        # Sort by size (descending)\n", commandType))
-	help.WriteString(fmt.Sprintf("  escope %s sort size desc   # Sort by size (descending)\n", commandType))
-	help.WriteString(fmt.Sprintf("  escope %s sort size asc    # Sort by size (ascending)\n", commandType))
-
-	return help.String()
+	fields := slices.Sorted(maps.Keys(config.FieldMap))
+	return fmt.Sprintf("Sort %s data by %s. Choose asc or desc. The default is desc.", commandType, strings.Join(fields, ", "))
 }
 
-func runSortCommand(commandType, field, direction string) {
+func runSortCommand(commandType, field, direction string) error {
 	configs := getCommandConfigs()
 	config, exists := configs[commandType]
 	if !exists {
-		fmt.Printf("Data fetching not implemented for: %s\n", commandType)
-		return
+		return fmt.Errorf("unsupported data type %q", commandType)
 	}
 
 	// Get ES field name
 	esField, exists := config.FieldMap[strings.ToLower(field)]
 	if !exists {
-		fmt.Printf("Error: field '%s' not found\n", field)
-		fmt.Println("Available fields:")
-		for f := range config.FieldMap {
-			fmt.Printf("  • %s\n", f)
-		}
-		return
+		return fmt.Errorf("unknown sort field %q. See escope %s sort --help", field, commandType)
+	}
+	if direction != util.Ascending.String() && direction != util.Descending.String() {
+		return fmt.Errorf("sort direction must be asc or desc")
 	}
 
 	data, err := config.FetchFunc(esField, direction)
 	if err != nil {
-		fmt.Printf("Data fetch failed: %v\n", err)
-		return
+		return err
 	}
 
 	fmt.Printf("\n%s sorted by %s (%s):\n",
-		strings.Title(commandType), field, direction)
+		strings.ToUpper(commandType[:1])+commandType[1:], field, direction)
 
 	config.DisplayFunc(data)
+	return nil
 }
 
 func fetchDataWithSort(sortBy, direction, dataType string) (interface{}, error) {
@@ -144,8 +123,8 @@ func fetchDataWithSort(sortBy, direction, dataType string) (interface{}, error) 
 
 	switch dataType {
 	case "shard":
-		data, err = util.ExecuteWithTimeout(func() ([]map[string]interface{}, error) {
-			return client.GetShardsWithSort(context.Background(), sortBy, direction)
+		data, err = util.ExecuteWithTimeout(func(ctx context.Context) ([]map[string]interface{}, error) {
+			return client.GetShardsWithSort(ctx, sortBy, direction)
 		})
 		if err != nil {
 			if errors.Is(err, context.DeadlineExceeded) {
@@ -156,8 +135,8 @@ func fetchDataWithSort(sortBy, direction, dataType string) (interface{}, error) 
 		}
 		return processData(data, dataType)
 	case "index":
-		data, err = util.ExecuteWithTimeout(func() ([]map[string]interface{}, error) {
-			return client.GetIndicesWithSort(context.Background(), sortBy, direction)
+		data, err = util.ExecuteWithTimeout(func(ctx context.Context) ([]map[string]interface{}, error) {
+			return client.GetIndicesWithSort(ctx, sortBy, direction)
 		})
 		if err != nil {
 			if errors.Is(err, context.DeadlineExceeded) {

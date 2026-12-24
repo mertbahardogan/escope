@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/mertbahardogan/escope/cmd/core"
-	"github.com/mertbahardogan/escope/internal/connection"
 	"github.com/mertbahardogan/escope/internal/constants"
 	intrec "github.com/mertbahardogan/escope/internal/record"
 	"github.com/spf13/cobra"
@@ -12,34 +11,34 @@ import (
 
 var recordCmd = &cobra.Command{
 	Use:   "record",
-	Short: "Record cluster hot threads, shard activity, and node metrics to a file",
-	Long: "Runs a background sampler that appends timed snapshots to a log file on the desktop (~/Desktop).\n\n" +
-		"Session state and the sampler process id are stored in a small session file, not in the host config sessions map.\n\n" +
-		"Use the same global connection flags as other commands when starting. Sampling uses `--interval` in seconds (default from constants).\n\n" +
-		"Examples:\n" +
-		"  escope record start\n" +
-		"  escope record start --interval 120\n" +
-		"  escope record stop",
+	Short: "Record hot threads, shard activity, node metrics, request pressure and vector cache demand",
+	Long:  "Run a background sampler that appends cluster snapshots to a desktop log. The sampler PID and log path are kept in a separate session file alongside the host config file. Set --interval in seconds when starting the sampler.",
 	Example: `  escope record start
   escope record stop`,
 }
 
 var recordStartCmd = &cobra.Command{
-	Use:   "start",
-	Short: "Start background recording to a desktop log file",
+	Use:     "start",
+	Short:   "Start background recording to a desktop log file",
+	Long:    "Sample hot threads, query summaries and pattern identifiers, shard activity, node metrics, thread pool rejections, circuit breaker trips and vector page cache percentages at the requested interval in seconds. The sampler PID and log path are stored separately alongside the host config file.",
+	Example: "  escope record start --alias prod --interval 30",
+	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return intrec.StartRecording(cmd)
 	},
 }
 
 var recordStopCmd = &cobra.Command{
-	Use:   "stop",
-	Short: "Stop background recording",
+	Use:     "stop",
+	Short:   "Stop background recording",
+	Long:    "Stop the background sampler using its session file. The sampler checks the session once per second. No cluster connection is required.",
+	Example: "  escope record stop",
+	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := intrec.StopRecording(); err != nil {
 			return err
 		}
-		fmt.Println("Stop sent to the record sampler; it should finish and close the log shortly.")
+		fmt.Println("The sampler will finish and close its log shortly.")
 		return nil
 	},
 }
@@ -49,7 +48,7 @@ var recordDaemonCmd = &cobra.Command{
 	Short:  "Internal sampler process (do not run directly)",
 	Hidden: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if err := connection.ApplyPersistentConnection(cmd); err != nil {
+		if err := intrec.ApplyDaemonConnection(cmd); err != nil {
 			return err
 		}
 		logPath, err := cmd.Flags().GetString("log")

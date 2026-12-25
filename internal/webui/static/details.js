@@ -38,7 +38,8 @@ function clusterPanel(m,includeCache) {
     row('Cluster name',h.ClusterName)+
     row('Nodes',number(h.NumberOfNodes),'node','nodes')+
     row('Unassigned shards',number(h.UnassignedShards),'shard','shards',h.UnassignedShards?h.Status:'',' data-unassigned')+
-    row('Pending tasks',number(h.NumberOfPendingTasks),'clock','overview',h.NumberOfPendingTasks?'yellow':'')
+    row('Pending tasks',number(h.NumberOfPendingTasks),'clock','overview',h.NumberOfPendingTasks?'yellow':'')+
+    `<div class="index-links"><button class="link" data-tool="distribution" ${h.UnassignedShards?'data-dist-filter="unplaced"':''}>${h.UnassignedShards?'Inspect unplaced shards':'Shard distribution map'}</button><button class="link" data-tool="distribution" data-dist-filter="stacked">Stacked shards</button></div>`
   const hot=m.nodes.filter(n=>n.hot).sort((a,b)=>b.hot[0].value-a.hot[0].value)
   const recurring=hot.length ? block(`${icon('flame',16)} Recurring hot threads`,hot.map(n=>{
     const thread=n.hot[0]
@@ -186,7 +187,7 @@ function indexPanel(item) {
     [['Segments','Segment'],['Index','Index'],['Terms','Terms'],['Stored fields','Stored'],['Doc values','DocValues'],['Points','Points'],
       ['Norms','Norms'],['Fixed bit set','FixedBitSet'],['Version map','VersionMap']].map(([k,key]) => row(k,bytes(l[key+'MemoryBytes']))).join('') +
       row('Last unsafe auto ID timestamp', l.MaxUnsafeAutoIDTimestamp)) : ''
-  return `<div class="index-links"><button class="link" data-tool="schema">Mappings & settings</button><button class="link" data-tool="fields">Field queries</button><button class="link" data-tool="disk">Disk usage</button><button class="link" data-tool="analyze">Analyze text</button><button class="link" data-tool="calculator">Cache fit</button></div>` + block('Index details', row('Status',r.Status) + row('Aliases',r.Alias) + row('Documents',number(r.DocsCount)) + row('Store size',size(r.StoreSize)) +
+  return `<div class="index-links"><button class="link" data-tool="schema">Mappings & settings</button><button class="link" data-tool="docvalues">Doc values</button><button class="link" data-tool="fields">Field queries</button><button class="link" data-tool="disk">Disk usage</button><button class="link" data-tool="analyze">Analyze text</button><button class="link" data-tool="calculator">Cache fit</button></div>` + block('Index details', row('Status',r.Status) + row('Aliases',r.Alias) + row('Documents',number(r.DocsCount)) + row('Store size',size(r.StoreSize)) +
     row('Primary shards',r.Primary) + row('Replicas per primary',r.Replica) + row('Hosting nodes',number(item.nodes.size))) +
     block('Traffic', row('Search rate',unit(item.search,' /s')) + row('Indexing rate',unit(item.indexing,' /s')) +
       row('Average query time',unit(item.queryLatency,' ms')) + row('Average index time',unit(item.writeLatency,' ms')) +

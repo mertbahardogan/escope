@@ -57,6 +57,15 @@ export const time = ms => new Date(ms).toLocaleTimeString('en-GB')
 export const sampleCount = n => n+' sample'+(n===1?'':'s')
 export const title = s => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase()
 export const badge = (s, label = s) => `<span class="badge ${esc(s)}"><i></i>${esc(title(label || 'unknown'))}</span>`
+let includeSystemState = false
+export const getIncludeSystem = () => includeSystemState
+export function setIncludeSystem(value) {
+  includeSystemState = Boolean(value)
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('escope:system-toggle', {detail: includeSystemState}))
+  }
+}
+
 export const select = (label, options, value, compact) => `${compact?
   `<span class="select-label">${esc(options[value])}</span><span class="select-compact">${esc(compact)}</span>`:
   esc(options[value])}${icon('down', 15)}

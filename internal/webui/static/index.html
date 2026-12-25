@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>escope · Cluster topology</title>
-  <link rel="icon" href="logo.svg">
+  <link rel="icon" type="image/png" href="logo.png?v=3">
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="tools.css">
   <link rel="stylesheet" href="threads.css">
@@ -17,7 +17,7 @@
 </head>
 <body>
   <header>
-    <button class="brand" data-cluster="all" title="All clusters" aria-label="escope · All clusters"><img alt="" src="logo.svg">escope</button>
+    <button class="brand" data-cluster="all" title="All clusters" aria-label="escope · All clusters"><img alt="escope logo" src="logo.png?v=3">escope</button>
     <div class="picker">
       <button id="cluster" class="control" aria-haspopup="true" aria-expanded="false">Clusters</button>
       <div id="clusters" class="menu" hidden></div>
@@ -47,6 +47,7 @@
             <button class="control" id="filter" aria-haspopup="true" aria-expanded="false"></button>
             <div class="menu" id="filters" hidden></div>
           </div>
+          <button type="button" id="topology-sys-toggle" class="control sys-toggle" aria-pressed="false" hidden><span class="sys-dot" aria-hidden="true"></span>Include system indices</button>
           <label class="control" id="metric"></label>
           <label class="control" id="health-filter" hidden></label>
         </div>

@@ -1,4 +1,4 @@
-import {$, icon, esc, title, select, time} from './ui.js'
+import {$, icon, esc, title, select, time, getIncludeSystem, setIncludeSystem} from './ui.js'
 import {model, sameCluster, updateThreads, applyForecast, trackIssues, visibleIssues, missingMetrics, measures, vectorCacheMetric, roles, historyLimit, healthLabels} from './model.js'
 import {drawGraph, drawOverview, initGraph, fit, defaultFilters} from './graph.js'
 import {details} from './details.js'
@@ -372,10 +372,37 @@ function showFilters() {
   draw()
 }
 
+const toolShortcuts = [
+  ['distribution','Distribution map','topology'],
+  ['incident','Incident actions','critical'],
+  ['docvalues','Doc values (_source disabled)','data'],
+  ['recurring-queries','Recurring queries','search'],
+  ['segments','Segments & Lucene','index'],
+  ['schema','Index schema','index'],
+  ['disk','Disk usage','disk'],
+  ['fields','Field queries','search'],
+  ['analyze','Analyze text','doc'],
+  ['vectors','Term vectors','bars'],
+  ['threads','Hot threads','cpu'],
+  ['checks','Health checks','metrics'],
+  ['history','History','clock'],
+  ['calculator','Calculator','shard'],
+  ['hosts','Connections','cluster']
+]
+
 function search() {
-  const q = $('query').value.trim().toLowerCase()
+  const raw = $('query').value.trim().toLowerCase()
+  const toolOnly = raw.startsWith('>')
+  const q = toolOnly ? raw.slice(1).trim() : raw
   const matches = []
-  if (isOverview()) {
+  if (!isOverview() && (toolOnly || q.length >= 2)) {
+    for (const [id,label,sym] of toolShortcuts) {
+      if (!q || label.toLowerCase().includes(q) || id.includes(q)) {
+        matches.push(`<button data-tool="${id}">${icon(sym,16)}<span>${esc(label)}</span><small>Tool</small></button>`)
+      }
+    }
+  }
+  if (!toolOnly && isOverview()) {
     for (const c of data.clusters) {
       const status = healthLabels[c.status]
       if ([c.label,c.alias,c.name,status].some(s => s.toLowerCase().includes(q))) {
@@ -383,7 +410,7 @@ function search() {
       }
     }
   }
-  for (const r of data?.entities?.values() || []) {
+  if (!toolOnly) for (const r of data?.entities?.values() || []) {
     const label = r.kind === 'shard' ? `${r.index.name} · ${r.name} · ${r.raw.Node || 'Unassigned'}` : r.name
     if ([label,r.raw.Alias,r.raw.IP,r.raw.State].some(v => v?.toLowerCase().includes(q))) {
       matches.push(`<button data-key="${esc(r.key)}">${icon(r.role || r.kind,16)}<span>${esc(label)}</span><small>${title(r.kind)}</small></button>`)
@@ -569,11 +596,17 @@ function changeCluster(id, key = 'cluster',route,initial={}) {
   points = isOverview() ? overviewPoints : entries[id].points
   filters = route?.filters ?? defaultFilters()
   grid = route?.grid ?? initial.grid ?? defaultTable('overview')
+  setIncludeSystem(grid.scope === 'all')
   selection = route?.selection ?? initial
   pendingTool = route?.view==='tools' || !!initial.tool
   if (currentTool()) closeTools()
   $('return').hidden = isOverview() || entries.length < 2
   $('health-filter').hidden = !isOverview()
+  const topoSys = $('topology-sys-toggle')
+  if (topoSys) {
+    topoSys.hidden = isOverview() || view !== 'topology'
+    topoSys.setAttribute('aria-pressed', String(getIncludeSystem()))
+  }
   $('query').placeholder = isOverview() ? 'Search clusters' : 'Search resources'
   $('query').setAttribute('aria-label', isOverview() ? 'Search clusters' : 'Find a node, index or shard')
   $('topology').hidden = $('details').hidden = true
@@ -666,13 +699,38 @@ function init() {
       renderIssues()
       saveRoute(true)
     }
+  }
+  $('explorer').addEventListener('click', e => {
     if (e.target.closest('#index-scope')) {
-      grid.scope=e.target.value
-      grid.page=0
+      const next = grid.scope !== 'all'
+      grid.scope = next ? 'all' : 'user'
+      setIncludeSystem(next)
+      grid.page = 0
+      render()
+      saveRoute(true)
+    }
+  })
+  const topoSysBtn = $('topology-sys-toggle')
+  if (topoSysBtn) {
+    topoSysBtn.onclick = () => {
+      const next = !getIncludeSystem()
+      setIncludeSystem(next)
+      grid.scope = next ? 'all' : 'user'
+      topoSysBtn.setAttribute('aria-pressed', String(next))
       render()
       saveRoute(true)
     }
   }
+  window.addEventListener('escope:system-toggle', e => {
+    const desired = e.detail ? 'all' : 'user'
+    const btn = $('topology-sys-toggle')
+    if (btn) btn.setAttribute('aria-pressed', String(Boolean(e.detail)))
+    if (grid.scope !== desired) {
+      grid.scope = desired
+      grid.page = 0
+      saveRoute(true)
+    }
+  })
   $('explorer').oninput = e => {
     if (e.target.id==='issue-query') {
       selection.issueSearch=e.target.value
@@ -731,7 +789,15 @@ document.addEventListener('click', e => {
     return openTool(recurringTool,{fingerprint:d.match,minCPU:selection.minCPU,groupBy:selection.groupBy})
   }
   if (d.queryAt) return openTool('history',{series:'jvm',historyNode:d.queryNode,sampleAt:Number(d.queryAt),fingerprint:d.match,minCPU:selection.minCPU,groupBy:selection.groupBy})
-  if (d.view==='tools' || d.tool) return openTool(d.tool)
+  if (b.hasAttribute('data-back')) {
+    if (history.length > 1) history.back()
+    else navigate('topology')
+    return
+  }
+  if (d.view==='tools' || d.tool) {
+    const extra=d.distFilter?{distFilter:d.distFilter}:undefined
+    return openTool(d.tool,extra)
+  }
   if (!data && d.view!=='topology') return
   if ('findings' in d) return $('details').querySelector('.issue')?.scrollIntoView({block:'center'})
   if (b.id === 'hot') hotThreads()

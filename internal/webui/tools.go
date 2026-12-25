@@ -48,6 +48,7 @@ type toolRequest struct {
 	Alias, DisplayName, Host, Username, Password        string
 	Secure                                              bool
 	Seconds                                             int
+	Size                                                int
 	Log                                                 string
 	Confirm                                             bool
 }
@@ -72,6 +73,9 @@ const (
 	ping             = "ping"
 	analyze          = "analyze"
 	diskUsage        = "disk-usage"
+	docValues        = "docvalues"
+	incidentGet      = "incident-settings"
+	incidentApply    = "incident-apply"
 )
 
 var (
@@ -222,6 +226,18 @@ func runClusterTool(ctx context.Context, client interfaces.ElasticClient, action
 			return nil, errInvalid
 		}
 		return services.NewTermvectorsService(client).GetDocumentTermvectors(ctx, q.Index, q.Document, q.Fields)
+	case docValues:
+		return services.InspectDocValues(ctx, client, q.Index, q.Fields, q.Size)
+	case incidentGet:
+		return services.GetIncidentSettings(ctx, client, q.Index)
+	case incidentApply:
+		if !q.Confirm {
+			return nil, errInvalid
+		}
+		if _, err := services.ValidateIncidentSetting(q.Field, q.Value); err != nil {
+			return nil, errInvalid
+		}
+		return services.ApplyIncidentSetting(ctx, client, q.Index, q.Field, q.Value)
 	}
 	return nil, errInvalid
 }

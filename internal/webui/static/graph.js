@@ -1,4 +1,4 @@
-import {$, icon, esc, title, percent, number, size, bytes} from './ui.js'
+import {$, icon, esc, title, percent, number, size, bytes, getIncludeSystem} from './ui.js'
 import {cachePercent,fitText,cacheETA,forecastDetail} from './caches.js'
 import {roles, measures, vectorCacheMetric, healthLabels, clusterStatus,resourceStatus,metricTone,visibleIssues} from './model.js'
 import {issueTarget,issueCount} from './issues.js'
@@ -82,13 +82,16 @@ export function initGraph() {
 
 export const defaultFilters = () => ({layer:'nodes', roles:new Set(['data']), warnings:false})
 
+const isSystemIndex = (m, item) => m.cluster.raw.SystemIndices?.[item.name] === true || String(item.name || '').startsWith('.')
+
 export function spokes(m, focus, filters,includeCache=false) {
+  const showSys = getIncludeSystem()
   switch (focus.kind) {
-    case 'node': return [...focus.indices].sort((a, b) => a.name.localeCompare(b.name))
+    case 'node': return [...focus.indices].filter(i => showSys || !isSystemIndex(m, i)).sort((a, b) => a.name.localeCompare(b.name))
     case 'index': return [...focus.shards].sort((a,b) => Number(a.raw.State === 'STARTED') - Number(b.raw.State === 'STARTED'))
     case 'shard': return [focus.index, focus.node].filter(Boolean)
   }
-  const items = filters.layer === 'indices' ? m.indices : m.nodes
+  const items = filters.layer === 'indices' ? m.indices.filter(i => showSys || !isSystemIndex(m, i)) : m.nodes
   const filtered = items.filter(n => (!n.groups || n.groups.some(r => filters.roles.has(r))) && (!filters.warnings || visibleIssues(n,includeCache).length))
   return filtered
 }
@@ -317,7 +320,7 @@ function allocation(health) {
   </div>`
 }
 
-export function clusterVertex(c,x,y,scale,vector=false,metric='cpu') {
+export function clusterVertex(c,x,y,scale,vector=false,metric='cpu',sharedWith=[]) {
   const count=c.nodes
   const label=c.issueCount && count!=null?issueCount(c.issueCount):healthLabels[c.status]
   const issue=c.topIssue
@@ -346,7 +349,7 @@ export function clusterVertex(c,x,y,scale,vector=false,metric='cpu') {
     return `<span class="cluster-meter ${tone}"><span>${title}</span><i><span style="width:${Math.min(100,v || 0)}%"></span></i><b>${value}</b></span>`
   }
   return `<div class="cluster-vertex ${c.status}${forecastClass(p)}" data-cluster="${c.id}" style="left:${x}px;top:${y}px;--fit:${scale}" title="${esc(c.label)} · ${esc(c.name)} · ${label}">
-    <button class="cluster-name"><i class="dot"></i><strong>${esc(c.label)}</strong>${icon('right',16)}</button>
+    <button class="cluster-name"><i class="dot"></i><strong>${esc(c.label)}</strong>${sharedWith.length?`<span class="same-host-badge" title="Same cluster UUID as: ${esc(sharedWith.join(', '))}">Same host</span>`:''}${icon('right',16)}</button>
     <small>${nodes}${cache}${c.hotNodes?`<span class="heat-count" title="Nodes with recurring hot threads">${icon('flame',16)} ${c.hotNodes}</span>`:''}<b>${label}</b></small>
     ${cause}
     ${c.point?`<div class="cluster-cpu">${meter('cpu','Max CPU')}<span>Avg CPU ${percent(c.point.cpuAvg)}</span></div>${peak}${jvmSignals(c)}
@@ -358,6 +361,12 @@ export function clusterVertex(c,x,y,scale,vector=false,metric='cpu') {
 export function drawOverview(m, status, metric) {
   const issues=visibleIssues(m,m.includeCache)
   const all = m.clusters.filter(c => !status || status === c.status)
+  const byUUID=new Map()
+  for (const c of m.clusters) {
+    if (!c.uuid) continue
+    if (!byUUID.has(c.uuid)) byUUID.set(c.uuid,[])
+    byUUID.get(c.uuid).push(c.label)
+  }
   const view = $('viewport'), w = view.clientWidth, h = view.clientHeight
   if (!w || !h) return
   const hubAction=status?'data-status-filter=""':'data-view="issues"'
@@ -367,11 +376,11 @@ export function drawOverview(m, status, metric) {
   const projection=document.activeElement.hasAttribute('data-projection')?'[data-projection]':''
   const focusedIndex=focusedCard && [...focusedCard.querySelectorAll('button')].indexOf(document.activeElement)
   const stacked=w<stackedWidth && all.length<=2
-  const buttons=all.map(c=>clusterVertex(c,0,0,1,m.includeCache,metric)).join('')
+  const buttons=all.map(c=>clusterVertex(c,0,0,1,m.includeCache,metric,(byUUID.get(c.uuid)||[]).filter(name=>name!==c.label))).join('')
   $('scene').innerHTML = `<div class="origin${stacked?' stacked':''}">
     <svg class="edges" aria-hidden="true"></svg>${buttons}
     <button class="overview-hub" ${hubAction}>
-      <img src="logo.svg" alt=""><strong>${all.length} cluster${all.length === 1 ? '' : 's'}</strong>
+      <img src="logo.png?v=3" alt="escope logo" style="width:28px;height:28px;object-fit:contain"><strong>${all.length} cluster${all.length === 1 ? '' : 's'}</strong>
       <span class="${status?'reset-filter':m.counts.red?'red':m.counts.offline?'offline':issues.length?'yellow':'green'}">${status?'Clear filter':issues.length?issueCount(issues.length):m.counts.pending?'Checking':'Healthy'}</span>
     </button></div>`
   const origin=$('scene').firstElementChild

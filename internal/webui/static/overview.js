@@ -81,7 +81,7 @@ export function overview(entries,includeCache=false) {
     const cacheNodes=active?data.nodes.filter(n=>n.cacheAlert):[]
     return {alias,label,id,status,topIssue,pressure:active?data.cluster.pressure:null,health:active?data.cluster.raw.Health:null,forecast:active?data.cluster.forecast:null,cacheNodes:cacheNodes.length,searchShort:cacheNodes.some(n=>n.cacheAlert.critical),
       hotNodes:active?data.nodes.filter(n=>n.hot).length:0,issueCount:includeCache?findings.length:operational.length, nodes:active ? data.cluster.raw.Health.NumberOfNodes : null,
-      name:active ? data.cluster.raw.Health.ClusterName : '', stats:active ? data.cluster.raw.Stats : null, point:active ? data.point : null}
+      name:active ? data.cluster.raw.Health.ClusterName : '', uuid:active ? (data.cluster.raw.ClusterUUID || '') : '', stats:active ? data.cluster.raw.Stats : null, point:active ? data.point : null}
   })
   issues.sort(issueOrder)
   const nodes = clusters.reduce((sum,c) => sum + c.nodes,0)

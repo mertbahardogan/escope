@@ -2,22 +2,23 @@ import {$,esc,icon} from './ui.js'
 import {options} from './workbench.js'
 import {recurringTool} from './recurring.js'
 import {diagnostics} from './diagnostics.js'
+import {incidentActions} from './incident-actions.js'
 import {indexTools} from './index-tools.js'
 import {operations} from './operations.js'
 
 const panels = [
   ['Diagnostics',diagnostics,[
-    ['checks','Health checks','metrics'], ['threads','Hot threads','cpu'], [recurringTool,'Recurring queries','search'], ['distribution','Distribution','topology'],
+    ['checks','Health checks','metrics'], [incidentActions,'Incident actions','critical'], ['threads','Hot threads','cpu'], [recurringTool,'Recurring queries','search'], ['distribution','Distribution','topology'],
     ['segments','Segments & Lucene','index'], ['system','System indices','disk'], ['history','History','clock']
   ]],
   ['Inspect data',indexTools,[
-    ['schema','Index schema','index'], ['disk','Disk usage','disk'], ['fields','Field queries','search'], ['analyze','Analyze text','doc'], ['vectors','Term vectors','bars']
+    ['schema','Index schema','index'], ['disk','Disk usage','disk'], ['fields','Field queries','search'], ['docvalues','Doc values','data'], ['analyze','Analyze text','doc'], ['vectors','Term vectors','bars']
   ]],
   ['Manage',operations,[
     ['calculator','Calculator','shard'], ['record','Recording & logs','clock'], ['hosts','Connections','cluster']
   ]]
 ]
-const items=panels.flatMap(([,render,tools])=>tools.map(([id,label,symbol])=>({id,label,symbol,render})))
+  const items=panels.flatMap(([,render,tools])=>tools.map(([id,label,symbol])=>({id:typeof id==='function'?'incident':id,label,symbol,render:typeof id==='function'?id:render})))
 let active
 export const currentTool = () => active?.id
 export function closeTools() {
@@ -38,10 +39,12 @@ export function openTools(id,entry,index,sample,selection={},changed=()=>{}) {
   if (selected.render!==indexTools && selected.id!=='calculator') delete selection.index
   const available=entry.id==null ? [items.find(item=>item.id==='hosts')] : items
   root.hidden=false
-  root.innerHTML=`<div class="tool-menu">${panels.map(([label,,tools])=>`<h4>${label}</h4>${tools.map(([key,name,symbol])=>
-    `<button data-tool="${key}" ${selected.id===key?'aria-current="page"':''}>${icon(symbol,16)}${name}</button>`).join('')}`).join('')}</div>
+  root.innerHTML=`<div class="tool-menu">${panels.map(([label,,tools])=>`<h4>${label}</h4>${tools.map(([key,name,symbol])=>{
+    const toolId=typeof key==='function'?'incident':key
+    return `<button data-tool="${toolId}" ${selected.id===toolId?'aria-current="page"':''}>${icon(symbol,16)}${name}</button>`
+  }).join('')}`).join('')}</div>
     <article><select aria-label="Select tool" id="tool-choice">${options(available.map(i=>[i.id,i.label]),selected.id)}</select>
-    <div class="tool-title"><div><small>${esc(entry.label)}</small><h1>${selected.label}</h1></div></div>
+    <div class="tool-title"><div class="tool-title-left"><button type="button" class="control tool-back" data-back aria-label="Go back">${icon('back',15)} Back</button><div><small>${esc(entry.label)}</small><h1>${selected.label}</h1></div></div></div>
     <div class="tool-status" role="status"></div><div class="tool-content"></div></article>`
   const menu=root.querySelector('.tool-menu')
   menu.hidden=entry.id==null

@@ -262,9 +262,14 @@ export function table(m, state) {
   const columns = tables[state.tab]
   const render=(key,row)=>cell(key,columns[key](row),row,m.cluster.raw.Thresholds)
   let rows = m[state.tab]
-  if (state.scope && state.scope!=='all' && state.tab!=='nodes') {
+  if (state.tab !== 'nodes') {
     const systems=m.cluster.raw.SystemIndices
-    rows=rows.filter(r=>(systems?.[r.index?.name ?? r.name]===true)===(state.scope==='system'))
+    const isSys=r=>{
+      const name=r.index?.name ?? r.name
+      return systems?.[name]===true || String(name || '').startsWith('.')
+    }
+    if (state.scope==='system') rows=rows.filter(isSys)
+    else if (state.scope!=='all') rows=rows.filter(r=>!isSys(r))
   }
   if (state.query) rows = rows.filter(r => Object.values(columns).some(fn => String(fn(r) ?? '').toLowerCase().includes(state.query.toLowerCase())))
   if (state.sort) {
@@ -295,9 +300,25 @@ export function table(m, state) {
 }
 
 export function explorer(m, points, state) {
+  const systems=m.cluster.raw.SystemIndices
+  const isSys=r=>{
+    const name=r.index?.name ?? r.name
+    return systems?.[name]===true || String(name || '').startsWith('.')
+  }
+  const includeSys=state.scope==='all'
+  const tabCount=k=>{
+    if (!m[k]) return null
+    if (!['indices','shards'].includes(k)) return m[k].length
+    if (state.scope==='system') return m[k].filter(isSys).length
+    return includeSys?m[k].length:m[k].filter(r=>!isSys(r)).length
+  }
   return `<h1>Metrics</h1><div class="charts">${charts(points,'overview')}</div>
-    <div class="tabs">${metricTabs.map(k => `<button class="${state.tab === k ? 'active' : ''}" aria-pressed="${state.tab===k}" data-table="${k}">${title(k)}${m[k] ? `<span> · ${number(m[k].length)}</span>` : ''}</button>`).join('')}
-    ${['indices','shards'].includes(state.tab) ? `<label id="index-scope" class="control">${select('Index scope',{all:'All indices',user:'User indices',system:'System indices'},state.scope)}</label>` : ''}
+    <div class="tabs">${metricTabs.map(k => {
+      const n=tabCount(k)
+      return `<button class="${state.tab === k ? 'active' : ''}" aria-pressed="${state.tab===k}" data-table="${k}">${title(k)}${n!=null ? `<span> · ${number(n)}</span>` : ''}</button>`
+    }).join('')}
+    ${['indices','shards'].includes(state.tab) ? `<button type="button" id="index-scope" class="control sys-toggle" aria-pressed="${includeSys}"><span class="sys-dot" aria-hidden="true"></span>Include system indices</button>` : ''}
+    ${['nodes','shards'].includes(state.tab) ? `<button type="button" class="control dist-jump" data-tool="distribution">Distribution map</button>` : ''}
     ${state.tab === 'overview' ? '' : `<input type="search" id="table-query" aria-label="Filter table" placeholder="Filter ${state.tab==='caches'?'nodes':state.tab}..." value="${esc(state.query)}">`}</div>
     <div id="table">${table(m,state)}</div>`
 }

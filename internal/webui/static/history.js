@@ -255,8 +255,13 @@ export function history(ctx) {
     if (cache) samples=cacheSamples(entry,points,id)
     if (gc && id || combined) samples=jvmSamples(entry,points,id)
     nodeSamples=combined?samples:null
-    el('retention').hidden=!entry.temporary
-    el('retention').textContent=entry.temporary?'Browser storage unavailable. History stays in this tab.':''
+    const storedCount=entry.history?.length || 0
+    const refreshSec=Number(document.querySelector('#interval select')?.value || 10)
+    const approxWindow=refreshSec>0?` (~${Math.max(1,Math.round(historyLimit*refreshSec/60))} min at ${refreshSec>=60?refreshSec/60+'m':refreshSec+'s'})`:''
+    el('retention').hidden=false
+    el('retention').textContent=entry.temporary
+      ? `Browser storage unavailable. History stays in this tab (${storedCount} samples saved).`
+      : `Stored in browser localStorage · ${storedCount} samples saved (last ${historyLimit}${approxWindow} used for forecasts & query reports).`
     const forecasts=new Map(entry.data.nodes.map(n=>[n.raw.ID,n.forecast]))
     mountChart(el('timeline'),key,samples,id?'node':'cluster',id?forecasts.get(id):entry.data.cluster.forecast,picker.selectedOptions[0]?.textContent || 'Node',selection,ctx.changed,entry)
     el('trends').innerHTML=cache?trends(nodes,points,id,forecasts):''

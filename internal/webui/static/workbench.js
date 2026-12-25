@@ -19,9 +19,12 @@ const value = cell => cell?.value ?? cell?.text ?? cell ?? ''
 function cellHTML(cell) {
   if (cell?.tone) return `<span class="measure ${esc(cell.tone)}">${esc(cell.text)}</span>`
   if (cell?.share!=null) {
-    const level=cell.share ? 12+Math.round(cell.share*55) : 0
-    const tone=cell.missing?'red':'mint'
-    return `<span class="placement ${tone}" style="--level:${level}%">${esc(cell.text)}</span>`
+    const level=cell.share ? 14+Math.round(cell.share*55) : 0
+    const tone=cell.missing?'red':cell.state==='stacked'?'gold':'mint'
+    const stateClass=cell.state?` placement-${esc(cell.state)}`:''
+    const tip=cell.title?` title="${esc(cell.title)}"`:''
+    const copies=cell.copies?` data-copies="${esc(cell.copies)}"`:''
+    return `<span class="placement ${tone}${stateClass}" style="--level:${level}%"${tip}${copies}>${esc(cell.text)}</span>`
   }
   if (cell?.key) return `<button data-key="${esc(cell.key)}">${esc(cell.text)}</button>`
   return esc(cell?.text ?? cell ?? '—')

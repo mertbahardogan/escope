@@ -54,7 +54,7 @@ option {background:var(--panel);color:var(--body)}
 .link:hover {color:#a2f8db}
 header {height:64px;flex:none;z-index:5;gap:24px;background:var(--panel);padding:0 24px;border-bottom:1px solid var(--line)}
 .brand {font-size:18px;font-weight:600;gap:8px;line-height:1}
-.brand img {width:24px;height:24px}
+.brand img {width:30px;height:30px;object-fit:contain}
 .brand:after {content:"";height:24px;width:1px;background:var(--edge);margin-left:16px}
 #cluster {font-size:14px;gap:12px;color:var(--text);font-weight:600;padding:0 12px;height:36px}
 #cluster span,.menu span,.vertex strong,.vertex small,#crumbs span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -67,6 +67,7 @@ nav button[aria-current]::after,.tabs .active::after {content:"";position:absolu
 nav button:hover,.tabs button:hover,#refresh:hover,#zoom button:hover {color:var(--text)}
 .count {font:12px var(--mono);color:var(--gold);padding:0 4px}
 .brand:hover {color:var(--mint)}
+.same-host-badge {font-size:10px;font-weight:600;padding:2px 6px;border-radius:999px;margin-left:6px;color:var(--gold);background:#f2b84b1a;border:1px solid #f2b84b55;white-space:nowrap}
 #cluster:focus-visible,.control:focus-visible {border-color:var(--mint)}
 
 .actions {margin-left:auto;gap:20px;color:var(--muted)}
@@ -334,7 +335,7 @@ code {color:var(--mint);font-size:13px}
   nav {order:5;width:100%;justify-content:center;gap:9vw;height:44px;margin:0}
   nav svg {display:block}
   .brand {font-size:20px;gap:6px}
-  .brand img {width:24px;height:25px}
+  .brand img {width:28px;height:28px}
   #cluster span {max-width:30vw}
   main {display:block}
   #map {height:max(570px,67vh);flex:none}
@@ -394,7 +395,7 @@ code {color:var(--mint);font-size:13px}
   .tabs button span {overflow:hidden;text-overflow:ellipsis}
   #table-query {grid-column:1/-1;min-width:0}
   #index-scope,#index-scope+#table-query {grid-column:span 5;margin-bottom:12px;font-size:12px;padding-inline:8px}
-  #index-scope {justify-content:space-between;margin-right:4px}
+  #index-scope {justify-content:center;margin-right:4px}
   dialog {padding:20px}
   #close {right:16px;top:16px;width:32px;height:32px}
   #crumbs {left:16px;top:66px}

@@ -35,8 +35,9 @@
 .spike-queries .query-links {margin-top:8px}
 .query-row .repeat-link {grid-column:1/-1;justify-self:start;font-size:12px;text-align:left}
 .query-row.selected-query {border-left:2px solid var(--mint);padding-left:10px;background:#75dfbd09}
-.inputs label:has(#query-filter) {flex:1;min-width:min(100%,220px)}
-.inputs label:has(#query-cpu) {width:145px}
+.inputs label:has(#query-group) {flex:0 0 185px}
+.inputs label:has(#query-filter) {flex:1 1 240px;min-width:min(100%,220px)}
+.inputs label:has(#query-cpu) {flex:0 0 155px}
 .query-hit .query-variants {display:block;text-align:left;margin-top:4px;overflow-wrap:anywhere}
 #recurring-list {min-width:0;color:var(--body);font-size:13px}
 .query-period {display:flex;align-items:baseline;justify-content:space-between;gap:6px 20px;flex-wrap:wrap}

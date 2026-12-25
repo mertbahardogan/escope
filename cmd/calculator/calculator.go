@@ -1,7 +1,6 @@
 package calculator
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -11,18 +10,23 @@ import (
 	"github.com/mertbahardogan/escope/internal/calculatorsession"
 	"github.com/mertbahardogan/escope/internal/config"
 	"github.com/mertbahardogan/escope/internal/connection"
+	"github.com/mertbahardogan/escope/internal/constants"
 	"github.com/mertbahardogan/escope/internal/elastic"
 	"github.com/mertbahardogan/escope/internal/indexsession"
 	"github.com/mertbahardogan/escope/internal/models"
+	"github.com/mertbahardogan/escope/internal/monitor"
 	"github.com/mertbahardogan/escope/internal/services"
+	"github.com/mertbahardogan/escope/internal/ui"
 	"github.com/mertbahardogan/escope/internal/ui/tui"
 	"github.com/mertbahardogan/escope/internal/util"
 	"github.com/spf13/cobra"
 )
 
-var fromCluster bool
-var fromSnapshot bool
-var clearSession bool
+var (
+	fromCluster  bool
+	fromSnapshot bool
+	clearSession bool
+)
 
 var calculatorCmd = &cobra.Command{
 	Use:     "calculator",
@@ -31,20 +35,23 @@ var calculatorCmd = &cobra.Command{
 	Long: "Interactive sizing calculator: edit numeric inputs, summary tables, shard/replica placement,\n" +
 		"per-data-node RAM chart (JVM vs OS cache, heap detail), and utilization hints.\n" +
 		"Throughput is in rps (requests/s); the first field is data nodes (total = data + dedicated masters).\n" +
+		"Set dimensions for kNN estimates. Use left/right to change quantization and whether the primary size includes vectors.\n" +
 		"Page-cache vs data coverage is derived from RAM/disk per node and data on each node.\n\n" +
-		"Persistence: field values, focus, and scroll are stored under `sessions` for the active host\n" +
+		"Field values, focus, and scroll are stored in the host config file under sessions keyed by host URL\n" +
 		"(same host key as `escope index use` default index).\n" +
 		"Nothing is written automatically: press ctrl+s to save. With no flags, the last saved snapshot for this host is restored when present; otherwise built-in default numbers are used.\n" +
+		"--index loads live cache fit and mapped vector fields. Choose one with --field for the editable HNSW model.\n" +
 		"--from-cluster pre-fills from the live cluster (and refines with 'escope index use' default index when set).\n" +
 		"--snapshot loads only from a stored snapshot and exits with an error if none exists for this host.\n" +
 		"--clear (or the single argument clear) removes the calculator snapshot for the current host (or the host entry if no default index).\n\n" +
-		"Requires a configured Elasticsearch host like other escope commands, except --help and --clear.",
+		"Use only one of --clear, --snapshot and --from-cluster.",
 	Example: `  escope calculator --help
 
   escope calculator
 
   escope calculator --from-cluster
   escope calculator from-cluster
+  escope calculator --index example-v1 --field embedding
 
   escope calculator --snapshot
 
@@ -52,44 +59,48 @@ var calculatorCmd = &cobra.Command{
   escope calculator clear`,
 	Args:          cobra.MaximumNArgs(1),
 	SilenceErrors: true,
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		fc, fs, clr := parseCalculatorRunFlags(cmd, args)
-		if clr && fc {
-			fmt.Println("Error: do not combine --clear with --from-cluster")
-			return
+		idx, _ := cmd.Flags().GetString(constants.IndexField)
+		selected, _ := cmd.Flags().GetString(constants.CalculatorFieldFlag)
+		fc = fc || idx != "" || selected != ""
+		if len(args) > 0 && !strings.EqualFold(args[0], "clear") && !strings.EqualFold(args[0], "from-cluster") {
+			return fmt.Errorf("unknown calculator option %q", args[0])
 		}
-		if clr && fs {
-			fmt.Println("Error: do not combine --clear with --snapshot")
-			return
-		}
-		if fc && fs {
-			fmt.Println("Error: do not combine --from-cluster with --snapshot")
-			return
+		if clr && (fc || fs) || fc && fs {
+			return fmt.Errorf("use only one of --clear, --snapshot and --from-cluster")
 		}
 		if clr {
 			if err := calculatorsession.Clear(); err != nil {
-				fmt.Printf("Error: %v\n", err)
-				return
+				return err
 			}
 			fmt.Println("Cleared saved snapshot.")
-			return
+			return nil
 		}
 
 		var seed *escalc.Inputs
 		var liveStats *models.ClusterStats
+		var live *monitor.IndexSizing
 		if fc {
-			in, st, err := loadSeedFromLiveCluster()
+			in, st, report, err := loadSeedFromLiveCluster(idx, selected)
 			if err != nil {
-				fmt.Printf("Failed to load cluster stats: %v\n", err)
-				return
+				return fmt.Errorf("failed to load cluster stats: %w", err)
 			}
-			seed, liveStats = in, st
+			seed, liveStats, live = in, st, report
 		}
 
-		header := buildCalculatorHeader(liveStats)
-		if err := tui.RunCalculatorTUI(seed, fs, header); err != nil {
-			fmt.Printf("Error running calculator: %v\n", err)
+		header := buildCalculatorHeader(cmd, liveStats)
+		if live != nil {
+			if stat, err := os.Stdout.Stat(); err == nil && stat.Mode()&os.ModeCharDevice == 0 {
+				fmt.Fprint(cmd.OutOrStdout(), ui.FormatIndexSizing(live))
+				return nil
+			}
+			if header == nil {
+				header = &tui.CalculatorHeader{}
+			}
+			header.Index = live
 		}
+		return tui.RunCalculatorTUI(seed, fs, header)
 	},
 }
 
@@ -108,32 +119,42 @@ func parseCalculatorRunFlags(cmd *cobra.Command, args []string) (fromCluster, fr
 	return fromCluster, fromSnapshot, clearSession
 }
 
-func loadSeedFromLiveCluster() (*escalc.Inputs, *models.ClusterStats, error) {
-	es := connection.GetClient()
-	if es == nil {
-		return nil, nil, fmt.Errorf("no elasticsearch client")
-	}
-	client := elastic.NewClientWrapper(es)
-	svc := services.NewClusterService(client)
-	stats, err := util.ExecuteWithTimeout(func() (*models.ClusterStats, error) {
-		return svc.GetClusterStats(context.Background())
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	seed := clusterStatsToInputs(stats)
-	if idx, ok := indexsession.ReadSelectedIndex(); ok {
-		idxSvc := services.NewIndexService(client)
-		if err := idxSvc.MergeCalculatorInputsFromIndex(context.Background(), idx, seed); err != nil {
-			fmt.Fprintf(os.Stderr, "calculator: could not apply default index %q (using cluster-wide stats): %v\n", idx, err)
-		}
-	}
-	return seed, stats, nil
+func indexSizing(idx, selected string, reserve *float64) (*monitor.IndexSizing, error) {
+	ctx, cancel := util.CreateTimeoutContext()
+	defer cancel()
+	return monitor.LoadIndexSizing(ctx, elastic.NewClientWrapper(connection.GetClient()), idx, selected, reserve)
 }
 
-func buildCalculatorHeader(st *models.ClusterStats) *tui.CalculatorHeader {
-	alias, err := config.GetActiveHost()
-	if err != nil || alias == "" {
+func loadSeedFromLiveCluster(idx, selected string) (*escalc.Inputs, *models.ClusterStats, *monitor.IndexSizing, error) {
+	explicit := idx != "" || selected != ""
+	if idx == "" {
+		idx, _ = indexsession.ReadSelectedIndex()
+	}
+	if idx != "" || explicit {
+		p, err := indexSizing(idx, selected, nil)
+		if err == nil {
+			return &p.Inputs, p.Stats, p, nil
+		}
+		if explicit {
+			return nil, nil, nil, err
+		}
+		fmt.Fprintf(os.Stderr, "calculator: could not apply default index %q (using cluster-wide stats): %v\n", idx, err)
+	}
+	client := elastic.NewClientWrapper(connection.GetClient())
+	stats, err := util.ExecuteWithTimeout(services.NewClusterService(client).GetClusterStats)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return escalc.FromStats(stats), stats, nil, nil
+}
+
+func buildCalculatorHeader(cmd *cobra.Command, st *models.ClusterStats) *tui.CalculatorHeader {
+	flags := cmd.Root().PersistentFlags()
+	alias, _ := flags.GetString("alias")
+	if alias == "" && !flags.Changed("host") {
+		alias, _ = config.GetActiveHost()
+	}
+	if alias == "" {
 		return nil
 	}
 	status := ""
@@ -142,9 +163,7 @@ func buildCalculatorHeader(st *models.ClusterStats) *tui.CalculatorHeader {
 	} else {
 		client := elastic.NewClientWrapper(connection.GetClient())
 		svc := services.NewClusterService(client)
-		h, err := util.ExecuteWithTimeout(func() (*models.ClusterInfo, error) {
-			return svc.GetClusterHealth(context.Background())
-		})
+		h, err := util.ExecuteWithTimeout(svc.GetClusterHealth)
 		if err == nil && h != nil {
 			status = h.Status
 		}
@@ -152,60 +171,9 @@ func buildCalculatorHeader(st *models.ClusterStats) *tui.CalculatorHeader {
 	return &tui.CalculatorHeader{HostAlias: alias, Status: status}
 }
 
-func clusterStatsToInputs(st *models.ClusterStats) *escalc.Inputs {
-	replicas := 0
-	if st.PrimaryShards > 0 {
-		replicas = st.TotalShards/st.PrimaryShards - 1
-	}
-	if replicas < 0 {
-		replicas = 0
-	}
-
-	gbSize := 0
-	if st.TotalShards > 0 && st.UsedDiskBytes > 0 {
-		primaryBytes := float64(st.UsedDiskBytes) * float64(st.PrimaryShards) / float64(st.TotalShards)
-		gbSize = int(primaryBytes/(1000*1000*1000) + 0.5)
-	}
-
-	dedicated := st.MasterNodes
-	if dedicated > st.TotalNodes {
-		dedicated = st.TotalNodes
-	}
-
-	dataNodes := st.TotalNodes - dedicated
-	if dataNodes < 0 {
-		dataNodes = 0
-	}
-
-	nodes := st.TotalNodes
-	if nodes <= 0 {
-		nodes = 1
-	}
-
-	ramPer := 64.0
-	if st.TotalMemoryBytes > 0 {
-		ramPer = float64(st.TotalMemoryBytes) / float64(nodes) / 1e9
-	}
-	diskPer := 2000.0
-	if st.TotalDiskBytes > 0 {
-		diskPer = float64(st.TotalDiskBytes) / float64(nodes) / 1e9
-	}
-
-	return &escalc.Inputs{
-		DataNodes:          dataNodes,
-		DedicatedMasters:   dedicated,
-		Shards:             st.PrimaryShards,
-		ReplicasPerShard:   replicas,
-		GBSize:             gbSize,
-		Documents:          st.TotalDocuments,
-		ReadRPS:            3000.0 / 60.0,
-		WriteRPS:           500.0 / 60.0,
-		RAMGiBPerDataNode:  ramPer,
-		DiskGiBPerDataNode: diskPer,
-	}
-}
-
 func init() {
+	calculatorCmd.Flags().String(constants.IndexField, "", "Load a live index or alias and its vector mappings")
+	calculatorCmd.Flags().String(constants.CalculatorFieldFlag, "", "Mapped HNSW field for the editable model (path or index/path)")
 	calculatorCmd.Flags().BoolVar(&fromCluster, "from-cluster", false,
 		"Pre-fill from live cluster stats; optional default index from 'escope index use' refines shards, size, and docs")
 	calculatorCmd.Flags().BoolVar(&fromSnapshot, "snapshot", false,

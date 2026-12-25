@@ -32,24 +32,25 @@ func (s *shardService) GetAllShardInfos(ctx context.Context) ([]models.ShardInfo
 		return nil, fmt.Errorf(constants.ErrShardsRequestFailed2, err)
 	}
 
-	var shards []models.ShardInfo
-	if shardsList, ok := shardsData[constants.EmptyString].([]map[string]interface{}); ok {
-		for _, shard := range shardsList {
-			shardInfo := models.ShardInfo{
-				Index:  util.GetStringField(shard, constants.IndexField),
-				Shard:  util.GetStringField(shard, constants.ShardField),
-				Prirep: util.GetStringField(shard, constants.PrirepField),
-				State:  util.GetStringField(shard, constants.StateField),
-				Docs:   util.GetStringField(shard, constants.DocsCountField),
-				Store:  util.GetStringField(shard, constants.StoreField),
-				IP:     util.GetStringField(shard, constants.IPField),
-				Node:   util.GetStringField(shard, constants.ShardRowNodeField),
-			}
-			shards = append(shards, shardInfo)
-		}
+	rows, _ := shardsData[constants.EmptyString].([]map[string]any)
+	shards := make([]models.ShardInfo, 0, len(rows))
+	for _, row := range rows {
+		shards = append(shards, parseShard(row))
 	}
-
 	return shards, nil
+}
+
+func parseShard(shard map[string]any) models.ShardInfo {
+	return models.ShardInfo{
+		Index:  util.GetStringField(shard, constants.IndexField),
+		Shard:  util.GetStringField(shard, constants.ShardField),
+		Prirep: util.GetStringField(shard, constants.PrirepField),
+		State:  util.GetStringField(shard, constants.StateField),
+		Docs:   util.GetStringField(shard, constants.DocsField),
+		Store:  util.GetStringField(shard, constants.StoreField),
+		IP:     util.GetStringField(shard, constants.IPField),
+		Node:   util.GetStringField(shard, constants.ShardRowNodeField),
+	}
 }
 
 func (s *shardService) GetShardDistribution(ctx context.Context) (*models.ShardDistribution, error) {

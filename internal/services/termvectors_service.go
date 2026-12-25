@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"fmt"
+
 	"github.com/mertbahardogan/escope/internal/interfaces"
 	"github.com/mertbahardogan/escope/internal/models"
 )
@@ -42,15 +43,13 @@ func (s *termvectorsService) GetDocumentTermvectors(ctx context.Context, indexNa
 		termVectors = tv
 	}
 
-	if termVectors != nil {
-		for fieldName, fieldData := range termVectors {
-			if field, ok := fieldData.(map[string]interface{}); ok {
-				if terms, ok := field["terms"].(map[string]interface{}); ok {
-					for termName, termData := range terms {
-						if term, ok := termData.(map[string]interface{}); ok {
-							termInfo := s.parseTermInfo(fieldName, termName, term)
-							termInfos = append(termInfos, termInfo)
-						}
+	for fieldName, fieldData := range termVectors {
+		if field, ok := fieldData.(map[string]interface{}); ok {
+			if terms, ok := field["terms"].(map[string]interface{}); ok {
+				for termName, termData := range terms {
+					if term, ok := termData.(map[string]interface{}); ok {
+						termInfo := s.parseTermInfo(fieldName, termName, term)
+						termInfos = append(termInfos, termInfo)
 					}
 				}
 			}

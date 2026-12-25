@@ -1,0 +1,25 @@
+x-test-node: &test-node
+  mem_limit: 1152m
+  healthcheck:
+    interval: 4s
+    retries: 45
+
+services:
+  catalog-a: &published
+    <<: *test-node
+    ports: !override ["127.0.0.1::9200"]
+  catalog-b: *published
+  events-a: *published
+  events-b: *test-node
+
+configs:
+  elasticsearch:
+    content: |
+      network.host: 0.0.0.0
+      xpack.security.enabled: false
+      xpack.ml.enabled: false
+      ingest.geoip.downloader.enabled: false
+      node.store.allow_mmap: false
+      cluster.routing.allocation.disk.watermark.low: 4gb
+      cluster.routing.allocation.disk.watermark.high: 3gb
+      cluster.routing.allocation.disk.watermark.flood_stage: 2gb

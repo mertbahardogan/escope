@@ -2,10 +2,11 @@ package util
 
 import (
 	"fmt"
-	"github.com/mertbahardogan/escope/internal/constants"
-	"github.com/mertbahardogan/escope/internal/models"
 	"strconv"
 	"strings"
+
+	"github.com/mertbahardogan/escope/internal/constants"
+	"github.com/mertbahardogan/escope/internal/models"
 )
 
 func FormatBytes(bytes int64) string {
@@ -20,16 +21,17 @@ func FormatBytes(bytes int64) string {
 	var div int64
 	var suffix string
 
-	if bytes >= constants.BytesInTB {
+	switch {
+	case bytes >= constants.BytesInTB:
 		div = constants.BytesInTB
 		suffix = constants.TeraSuffix
-	} else if bytes >= constants.BytesInGB {
+	case bytes >= constants.BytesInGB:
 		div = constants.BytesInGB
 		suffix = constants.GigaSuffix
-	} else if bytes >= constants.BytesInMB {
+	case bytes >= constants.BytesInMB:
 		div = constants.BytesInMB
 		suffix = constants.MegaSuffix
-	} else {
+	default:
 		div = constants.BytesInKB
 		suffix = constants.KiloSuffix
 	}

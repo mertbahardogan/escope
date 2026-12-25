@@ -2,11 +2,13 @@ package record
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/mertbahardogan/escope/internal/connection"
 	"github.com/mertbahardogan/escope/internal/constants"
 	"github.com/mertbahardogan/escope/internal/elastic"
+	"github.com/mertbahardogan/escope/internal/monitor"
 	"github.com/mertbahardogan/escope/internal/util"
 )
 
@@ -33,6 +36,9 @@ func recordSamplerBannerLine(intervalSec int) string {
 		constants.RecordSectionHotThreads,
 		constants.RecordSectionShardActivity,
 		constants.RecordSectionNodeActivity,
+		constants.RecordSectionPressure,
+		constants.JVMField,
+		constants.RecordSectionVectorCache,
 	)
 }
 
@@ -63,7 +69,7 @@ func formatRecordSampleError(section string, err error) string {
 }
 
 func writeTickHeader(w io.Writer, t time.Time) error {
-	_, err := fmt.Fprintf(w, "\n%s\nTICK %s\n%s\n",
+	_, err := fmt.Fprintf(w, "\n%s\n"+constants.RecordTickPrefix+"%s\n%s\n",
 		blockSeparator(),
 		formatLocalTimestamp(t),
 		blockSeparator())
@@ -76,7 +82,7 @@ func writeSection(w io.Writer, title, body string) error {
 }
 
 func appendLogFooter(logPath string) error {
-	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0644)
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
@@ -88,36 +94,9 @@ func appendLogFooter(logPath string) error {
 	return err
 }
 
-type shardPlace struct {
-	state string
-	node  string
-}
+type shardAssignments map[string][]string
 
-func fetchHotThreadsText(ctx context.Context, client *elasticsearch.Client) (string, error) {
-	res, err := client.Nodes.HotThreads(
-		client.Nodes.HotThreads.WithContext(ctx),
-		client.Nodes.HotThreads.WithTimeout(time.Duration(constants.RecordHotThreadsServerTimeoutSecs)*time.Second),
-		client.Nodes.HotThreads.WithThreads(constants.RecordHotThreadsThreadCount),
-		client.Nodes.HotThreads.WithSnapshots(constants.RecordHotThreadsSnapshotCount),
-		client.Nodes.HotThreads.WithInterval(time.Duration(constants.RecordHotThreadsIntervalMillis)*time.Millisecond),
-		client.Nodes.HotThreads.WithIgnoreIdleThreads(true),
-	)
-	if err != nil {
-		return "", err
-	}
-	defer res.Body.Close()
-	if res.IsError() {
-		b, _ := io.ReadAll(res.Body)
-		return "", fmt.Errorf("hot_threads: %s: %s", res.Status(), string(b))
-	}
-	b, err := io.ReadAll(res.Body)
-	if err != nil {
-		return "", err
-	}
-	return string(b), nil
-}
-
-func fetchShardActivity(ctx context.Context, client *elasticsearch.Client, prev map[string]shardPlace) (string, map[string]shardPlace, error) {
+func fetchShardActivity(ctx context.Context, client *elasticsearch.Client, prev shardAssignments) (string, shardAssignments, error) {
 	w := elastic.NewClientWrapper(client)
 	data, err := w.GetShards(ctx)
 	if err != nil {
@@ -128,8 +107,12 @@ func fetchShardActivity(ctx context.Context, client *elasticsearch.Client, prev 
 		return "", prev, fmt.Errorf("unexpected shards response shape")
 	}
 
+	return shardChanges(shards, prev)
+}
+
+func shardChanges(shards []map[string]any, prev shardAssignments) (string, shardAssignments, error) {
 	counts := map[string]int{}
-	next := make(map[string]shardPlace, len(shards))
+	next := make(shardAssignments, len(shards))
 	var b strings.Builder
 	for _, s := range shards {
 		st := util.GetStringField(s, constants.StateField)
@@ -141,7 +124,11 @@ func fetchShardActivity(ctx context.Context, client *elasticsearch.Client, prev 
 		pr := util.GetStringField(s, constants.PrirepField)
 		node := util.GetStringField(s, constants.ShardRowNodeField)
 		key := fmt.Sprintf(constants.RecordShardKeyFmt, idx, sh, pr)
-		next[key] = shardPlace{state: st, node: node}
+		next[key] = append(next[key], st+"@"+node)
+	}
+
+	for _, copies := range next {
+		slices.Sort(copies)
 	}
 
 	fmt.Fprintf(&b, "summary relocating=%d initializing=%d unassigned=%d started=%d\n",
@@ -159,18 +146,18 @@ func fetchShardActivity(ctx context.Context, client *elasticsearch.Client, prev 
 	changed := 0
 	for k, cur := range next {
 		old, ok := prev[k]
-		if !ok || old.state != cur.state || old.node != cur.node {
+		if !slices.Equal(old, cur) {
 			if ok {
-				fmt.Fprintf(&b, "  %s: %s@%s -> %s@%s\n", k, old.state, old.node, cur.state, cur.node)
+				fmt.Fprintf(&b, "  %s: %s -> %s\n", k, strings.Join(old, ", "), strings.Join(cur, ", "))
 			} else {
-				fmt.Fprintf(&b, "  %s: (new) %s@%s\n", k, cur.state, cur.node)
+				fmt.Fprintf(&b, "  %s: (new) %s\n", k, strings.Join(cur, ", "))
 			}
 			changed++
 		}
 	}
 	for k, old := range prev {
 		if _, ok := next[k]; !ok {
-			fmt.Fprintf(&b, "  %s: removed (was %s@%s)\n", k, old.state, old.node)
+			fmt.Fprintf(&b, "  %s: removed (was %s)\n", k, strings.Join(old, ", "))
 			changed++
 		}
 	}
@@ -212,22 +199,34 @@ func sampleTickContextDuration() time.Duration {
 	return d
 }
 
+func watchSession(ctx context.Context, cancel context.CancelFunc, logPath string) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			session, err := readSession()
+			if err != nil || session.PID != os.Getpid() || session.LogPath != logPath {
+				cancel()
+				return
+			}
+		}
+	}
+}
+
 func RunDaemon(logPath string, intervalSec int) error {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-	go func() {
-		<-sigCh
-		cancel()
-	}()
+	go watchSession(ctx, cancel, logPath)
 
 	client := connection.NewRecordSamplerClient()
 	if client == nil {
 		return errors.New(constants.ErrRecordClientUnavailable)
 	}
 
-	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0644)
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
@@ -237,21 +236,25 @@ func RunDaemon(logPath string, intervalSec int) error {
 	ticker := time.NewTicker(tickDur)
 	defer ticker.Stop()
 
-	var prev map[string]shardPlace
+	var prev shardAssignments
 
 	sample := func() error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		tickCtx, c2 := context.WithTimeout(context.Background(), sampleTickContextDuration())
+		tickCtx, c2 := context.WithTimeout(ctx, sampleTickContextDuration())
 		defer c2()
 		t := time.Now()
 		if err := writeTickHeader(f, t); err != nil {
 			return err
 		}
-		ht, err := fetchHotThreadsText(tickCtx, client)
-		if err != nil {
-			ht = formatRecordSampleError(constants.RecordSectionHotThreads, err)
+		capture := monitor.CaptureJVM(tickCtx, client)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		ht := capture.Threads
+		if capture.ThreadError != nil {
+			ht = formatRecordSampleError(constants.RecordSectionHotThreads, capture.ThreadError)
 		}
 		if err := writeSection(f, constants.RecordSectionHotThreads, ht); err != nil {
 			return err
@@ -270,6 +273,40 @@ func RunDaemon(logPath string, intervalSec int) error {
 			nodeText = formatRecordSampleError(constants.RecordSectionNodeActivity, err)
 		}
 		if err := writeSection(f, constants.RecordSectionNodeActivity, nodeText); err != nil {
+			return err
+		}
+		pressure, err := monitor.LoadPressure(tickCtx, client)
+		if err != nil {
+			pressure.Error = formatRecordSampleError(constants.RecordSectionPressure, err)
+		}
+		data, err := json.Marshal(pressure)
+		if err != nil {
+			return err
+		}
+		if err := writeSection(f, constants.RecordSectionPressure, string(data)); err != nil {
+			return err
+		}
+		jvm := capture.Sample
+		if capture.JVMError != nil {
+			jvm.Error = formatRecordSampleError(constants.JVMField, capture.JVMError)
+		}
+		data, err = json.Marshal(jvm)
+		if err != nil {
+			return err
+		}
+		if err := writeSection(f, constants.JVMField, string(data)); err != nil {
+			return err
+		}
+		cache, err := monitor.LoadVectorCache(tickCtx, elastic.NewClientWrapper(client), nil)
+		sample := cache.Sample(t.UnixMilli(), "")
+		if err != nil {
+			sample.Error = formatRecordSampleError(constants.RecordSectionVectorCache, err)
+		}
+		data, err = json.Marshal(sample)
+		if err != nil {
+			return err
+		}
+		if err := writeSection(f, constants.RecordSectionVectorCache, string(data)); err != nil {
 			return err
 		}
 		return f.Sync()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,8 +19,10 @@ import (
 type IndexService interface {
 	GetAllIndexInfos(ctx context.Context) ([]models.IndexInfo, error)
 	GetLuceneStats(ctx context.Context) ([]models.LuceneStats, error)
+	GetIndexRates(ctx context.Context) (map[string]models.IndexDetailInfo, error)
 	GetIndexDetailInfo(ctx context.Context, indexName string) (*models.IndexDetailInfo, error)
 	GetIndexMapping(ctx context.Context, indexName string) ([]models.FieldMapping, error)
+	GetDiskUsage(ctx context.Context, index string) (*models.DiskUsage, error)
 	GetIndexSettings(ctx context.Context, indexName string) ([]models.IndexSettingInfo, error)
 	MergeCalculatorInputsFromIndex(ctx context.Context, indexName string, in *calculator.Inputs) error
 	CountDocumentsByFieldQuery(ctx context.Context, indexName, field, value string, nested bool) (int64, error)
@@ -65,140 +68,100 @@ func (s *indexService) GetAllIndexInfos(ctx context.Context) ([]models.IndexInfo
 }
 
 func (s *indexService) GetLuceneStats(ctx context.Context) ([]models.LuceneStats, error) {
-	statsData, err := s.client.GetIndexStats(ctx, constants.EmptyString)
+	return NewLuceneService(s.client).GetLuceneStats(ctx)
+}
+
+func (s *indexService) GetIndexRates(ctx context.Context) (map[string]models.IndexDetailInfo, error) {
+	stats, err := s.client.GetLuceneStats(ctx)
 	if err != nil {
 		return nil, fmt.Errorf(constants.ErrIndexStatsRequestFailed, err)
 	}
-
-	var luceneStats []models.LuceneStats
-
-	indexStats := parseIndexStatsData(statsData)
-
-	for indexName, total := range indexStats {
-		segments, hasSegments := getSegmentsData(total)
-		indexing, hasIndexing := getIndexingData(total)
-
-		if hasSegments && hasIndexing {
-			stats := parseLuceneStats(indexName, segments, indexing)
-			luceneStats = append(luceneStats, stats)
-		}
+	now := time.Now()
+	result := make(map[string]models.IndexDetailInfo)
+	for name, total := range parseIndexStatsData(stats) {
+		sample := models.IndexStatsSnapshot{IndexName: name, Timestamp: now}
+		addTraffic(&sample, total)
+		result[name] = s.detail(sample)
 	}
+	return result, nil
+}
 
-	return luceneStats, nil
+func addTraffic(sample *models.IndexStatsSnapshot, total map[string]any) {
+	queries, queryTime, writes, writeTime := extractTrafficMetrics(total)
+	sample.QueryTotal += int64(queries)
+	sample.QueryTime += int64(queryTime)
+	sample.IndexTotal += int64(writes)
+	sample.IndexTime += int64(writeTime)
 }
 
 func (s *indexService) GetIndexDetailInfo(ctx context.Context, indexName string) (*models.IndexDetailInfo, error) {
-	statsData, err := s.client.GetIndexStats(ctx, indexName)
+	stats, err := s.client.GetIndexStats(ctx, indexName)
 	if err != nil {
 		return nil, fmt.Errorf(constants.ErrIndexStatsRequestFailed, err)
 	}
-
-	// Check if index exists
-	indices, ok := statsData["indices"].(map[string]interface{})
-	if !ok || len(indices) == 0 {
-		return nil, fmt.Errorf("index '%s' not found", indexName)
+	indices := parseIndexStatsData(stats)
+	if len(indices) == 0 {
+		return nil, fmt.Errorf("index %q not found", indexName)
 	}
-
-	var basicInfo models.IndexDetailInfo
-	basicInfo.Name = indexName
-	basicInfo.SearchRate = constants.DashString
-	basicInfo.IndexRate = constants.DashString
-	basicInfo.AvgQueryTime = constants.DashString
-	basicInfo.AvgIndexTime = constants.DashString
-	currentTime := time.Now()
-
-	// Get first index from response (works with both alias and real index name)
-	var indexData map[string]interface{}
-	for _, data := range indices {
-		if d, ok := data.(map[string]interface{}); ok {
-			indexData = d
-			break
-		}
+	sample := models.IndexStatsSnapshot{IndexName: indexName, Timestamp: time.Now()}
+	for _, total := range indices {
+		addTraffic(&sample, total)
 	}
-	if indexData != nil {
-		if total, ok := indexData["total"].(map[string]interface{}); ok {
-			var currentQueryTotal, currentQueryTime, currentIndexTotal, currentIndexTime int64
-
-			if search, ok := total["search"].(map[string]interface{}); ok {
-				if queryTotal, ok := search["query_total"].(float64); ok {
-					currentQueryTotal = int64(queryTotal)
-				}
-				if queryTime, ok := search["query_time_in_millis"].(float64); ok {
-					currentQueryTime = int64(queryTime)
-				}
-			}
-			if indexing, ok := total["indexing"].(map[string]interface{}); ok {
-				if indexTotal, ok := indexing["index_total"].(float64); ok {
-					currentIndexTotal = int64(indexTotal)
-				}
-				if indexTime, ok := indexing["index_time_in_millis"].(float64); ok {
-					currentIndexTime = int64(indexTime)
-				}
-			}
-			if prevSnapshot, exists := s.cache.GetSnapshot(indexName); exists {
-				timeDelta := currentTime.Sub(prevSnapshot.Timestamp).Seconds()
-				if timeDelta > 0 {
-					queryDelta := currentQueryTotal - prevSnapshot.QueryTotal
-					if queryDelta > 0 {
-						searchRate := float64(queryDelta) / timeDelta
-						basicInfo.SearchRate = s.formatRate(searchRate)
-
-						queryTimeDelta := currentQueryTime - prevSnapshot.QueryTime
-						avgQueryTime := float64(queryTimeDelta) / float64(queryDelta)
-						basicInfo.AvgQueryTime = fmt.Sprintf(constants.TimeFormatMS, avgQueryTime)
-					} else {
-						basicInfo.SearchRate = constants.DashString
-					}
-					indexDelta := currentIndexTotal - prevSnapshot.IndexTotal
-					if indexDelta > 0 {
-						indexRate := float64(indexDelta) / timeDelta
-						basicInfo.IndexRate = s.formatRate(indexRate)
-
-						indexTimeDelta := currentIndexTime - prevSnapshot.IndexTime
-						avgIndexTime := float64(indexTimeDelta) / float64(indexDelta)
-						basicInfo.AvgIndexTime = fmt.Sprintf(constants.TimeFormatMS, avgIndexTime)
-					} else {
-						basicInfo.IndexRate = constants.DashString
-					}
-				}
-			} else {
-				if currentQueryTotal > 0 {
-					basicInfo.AvgQueryTime = fmt.Sprintf(constants.TimeFormatMS, float64(currentQueryTime)/float64(currentQueryTotal))
-				}
-				if currentIndexTotal > 0 {
-					basicInfo.AvgIndexTime = fmt.Sprintf(constants.TimeFormatMS, float64(currentIndexTime)/float64(currentIndexTotal))
-				}
-			}
-			newSnapshot := &models.IndexStatsSnapshot{
-				IndexName:  indexName,
-				QueryTotal: currentQueryTotal,
-				QueryTime:  currentQueryTime,
-				IndexTotal: currentIndexTotal,
-				IndexTime:  currentIndexTime,
-				Timestamp:  currentTime,
-			}
-			s.cache.SetSnapshot(newSnapshot)
-		}
-	}
-
-	return &basicInfo, nil
+	detail := s.detail(sample)
+	return &detail, nil
 }
 
-func parseShardReplicaFromSettings(settings []models.IndexSettingInfo) (shards, replicas int) {
-	for _, s := range settings {
-		key := s.Key
-		if strings.HasSuffix(key, "number_of_shards") {
-			if v, err := strconv.Atoi(strings.TrimSpace(s.Value)); err == nil {
-				shards = v
-			}
+func (s *indexService) detail(sample models.IndexStatsSnapshot) models.IndexDetailInfo {
+	prev, exists := s.cache.GetSnapshot(sample.IndexName)
+	snapshot := sample
+	s.cache.SetSnapshot(&snapshot)
+	elapsed := 0.0
+	if exists {
+		elapsed = sample.Timestamp.Sub(prev.Timestamp).Seconds()
+		sample.QueryTotal -= prev.QueryTotal
+		sample.QueryTime -= prev.QueryTime
+		sample.IndexTotal -= prev.IndexTotal
+		sample.IndexTime -= prev.IndexTime
+	}
+	metrics := func(count, millis int64) (string, string) {
+		rate, latency := constants.DashString, constants.DashString
+		if elapsed > 0 && count >= 0 {
+			rate = s.formatRate(float64(count) / elapsed)
 		}
-		if strings.HasSuffix(key, "number_of_replicas") {
-			if v, err := strconv.Atoi(strings.TrimSpace(s.Value)); err == nil {
-				replicas = v
-			}
+		if count > 0 && millis >= 0 {
+			latency = fmt.Sprintf(constants.TimeFormatMS, float64(millis)/float64(count))
+		}
+		return rate, latency
+	}
+	detail := models.IndexDetailInfo{Name: sample.IndexName}
+	detail.SearchRate, detail.AvgQueryTime = metrics(sample.QueryTotal, sample.QueryTime)
+	detail.IndexRate, detail.AvgIndexTime = metrics(sample.IndexTotal, sample.IndexTime)
+	return detail
+}
+
+func parseShardReplicaFromSettings(settings []models.IndexSettingInfo) (int, int, error) {
+	shards, replicas := 0, -1
+	for _, setting := range settings {
+		if setting.Key != constants.PrimaryShardCountSetting && setting.Key != constants.ReplicaCountSetting {
+			continue
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(setting.Value))
+		if err != nil || n < 0 {
+			return 0, 0, fmt.Errorf("invalid %s setting", setting.Key)
+		}
+		switch {
+		case setting.Key == constants.PrimaryShardCountSetting:
+			shards += n
+		case replicas >= 0 && replicas != n:
+			return 0, 0, fmt.Errorf("indices have different replica counts")
+		default:
+			replicas = n
 		}
 	}
-	return shards, replicas
+	if shards == 0 {
+		return 0, 0, fmt.Errorf("could not read %s from settings", constants.PrimaryShardCountSetting)
+	}
+	return shards, max(0, replicas), nil
 }
 
 func (s *indexService) MergeCalculatorInputsFromIndex(ctx context.Context, indexName string, in *calculator.Inputs) error {
@@ -213,9 +176,9 @@ func (s *indexService) MergeCalculatorInputsFromIndex(ctx context.Context, index
 	if err != nil {
 		return err
 	}
-	pri, rep := parseShardReplicaFromSettings(settings)
-	if pri <= 0 {
-		return fmt.Errorf("could not read index.number_of_shards from settings")
+	pri, rep, err := parseShardReplicaFromSettings(settings)
+	if err != nil {
+		return err
 	}
 	statsData, err := s.client.GetIndexStats(ctx, indexName)
 	if err != nil {
@@ -224,102 +187,20 @@ func (s *indexService) MergeCalculatorInputsFromIndex(ctx context.Context, index
 	sizeBytes, docs := PrimaryStoreBytesAndDocCountFromIndexStats(statsData)
 	in.Shards = pri
 	in.ReplicasPerShard = rep
-	if sizeBytes > 0 {
-		in.GBSize = int(float64(sizeBytes)/(1000*1000*1000) + 0.5)
-	}
-	if docs > 0 {
-		in.Documents = docs
-	}
+	in.GBSize = float64(sizeBytes) / constants.BytesInGB
+	in.Documents = docs
 	return nil
 }
 
 func (s *indexService) formatRate(rate float64) string {
-	if rate >= constants.ThousandDivisor {
+	switch {
+	case rate >= constants.ThousandDivisor:
 		return fmt.Sprintf(constants.RateFormatK, rate/constants.ThousandDivisor)
-	} else if rate >= 1 {
+	case rate >= 1:
 		return fmt.Sprintf(constants.RateFormat, rate)
-	} else {
+	default:
 		return fmt.Sprintf(constants.RateFormat2, rate)
 	}
-}
-
-func parseLuceneStats(indexName string, segments, indexing map[string]interface{}) models.LuceneStats {
-	stats := models.LuceneStats{
-		IndexName: indexName,
-	}
-
-	if count, ok := segments["count"].(float64); ok {
-		stats.SegmentCount = int(count)
-	}
-
-	if memory, ok := segments["memory"].(map[string]interface{}); ok {
-		if totalBytes, ok := memory["total_in_bytes"].(float64); ok {
-			stats.SegmentMemoryBytes = int64(totalBytes)
-			stats.SegmentMemory = models.FormatBytes(int64(totalBytes))
-		}
-	}
-
-	if terms, ok := segments["terms"].(map[string]interface{}); ok {
-		if memoryBytes, ok := terms["memory_in_bytes"].(float64); ok {
-			stats.TermsMemoryBytes = int64(memoryBytes)
-			stats.TermsMemory = models.FormatBytes(int64(memoryBytes))
-		}
-	}
-
-	if stored, ok := segments["stored"].(map[string]interface{}); ok {
-		if memoryBytes, ok := stored["memory_in_bytes"].(float64); ok {
-			stats.StoredMemoryBytes = int64(memoryBytes)
-			stats.StoredMemory = models.FormatBytes(int64(memoryBytes))
-		}
-	}
-
-	if docValues, ok := segments["doc_values"].(map[string]interface{}); ok {
-		if memoryBytes, ok := docValues["memory_in_bytes"].(float64); ok {
-			stats.DocValuesMemoryBytes = int64(memoryBytes)
-			stats.DocValuesMemory = models.FormatBytes(int64(memoryBytes))
-		}
-	}
-
-	if points, ok := segments["points"].(map[string]interface{}); ok {
-		if memoryBytes, ok := points["memory_in_bytes"].(float64); ok {
-			stats.PointsMemoryBytes = int64(memoryBytes)
-			stats.PointsMemory = models.FormatBytes(int64(memoryBytes))
-		}
-	}
-
-	if norms, ok := segments["norms"].(map[string]interface{}); ok {
-		if memoryBytes, ok := norms["memory_in_bytes"].(float64); ok {
-			stats.NormsMemoryBytes = int64(memoryBytes)
-			stats.NormsMemory = models.FormatBytes(int64(memoryBytes))
-		}
-	}
-
-	if fixedBitSet, ok := segments["fixed_bit_set"].(map[string]interface{}); ok {
-		if memoryBytes, ok := fixedBitSet["memory_in_bytes"].(float64); ok {
-			stats.FixedBitSetMemoryBytes = int64(memoryBytes)
-			stats.FixedBitSetMemory = models.FormatBytes(int64(memoryBytes))
-		}
-	}
-
-	if versionMap, ok := segments["version_map"].(map[string]interface{}); ok {
-		if memoryBytes, ok := versionMap["memory_in_bytes"].(float64); ok {
-			stats.VersionMapMemoryBytes = int64(memoryBytes)
-			stats.VersionMapMemory = models.FormatBytes(int64(memoryBytes))
-		}
-	}
-
-	if maxUnsafeAutoID, ok := segments["max_unsafe_auto_id_timestamp"].(float64); ok {
-		stats.MaxUnsafeAutoIDTimestamp = int64(maxUnsafeAutoID)
-	}
-
-	if indexMemory, ok := indexing["index_memory"].(map[string]interface{}); ok {
-		if totalBytes, ok := indexMemory["total_in_bytes"].(float64); ok {
-			stats.IndexMemoryBytes = int64(totalBytes)
-			stats.IndexMemory = models.FormatBytes(int64(totalBytes))
-		}
-	}
-
-	return stats
 }
 
 func (s *indexService) GetIndexMapping(ctx context.Context, indexName string) ([]models.FieldMapping, error) {
@@ -331,11 +212,15 @@ func (s *indexService) GetIndexMapping(ctx context.Context, indexName string) ([
 	var fields []models.FieldMapping
 
 	// Iterate through index mappings (response format: {indexName: {mappings: {...}}})
-	for _, indexData := range mappingData {
+	for source, indexData := range mappingData {
 		if indexMap, ok := indexData.(map[string]interface{}); ok {
 			if mappings, ok := indexMap["mappings"].(map[string]interface{}); ok {
 				if properties, ok := mappings["properties"].(map[string]interface{}); ok {
-					fields = extractFields(properties, "", 0)
+					mapped := extractFields(properties, "", 0)
+					for i := range mapped {
+						mapped[i].SourceIndex = source
+					}
+					fields = append(fields, mapped...)
 				}
 			}
 		}
@@ -357,10 +242,10 @@ func extractFields(properties map[string]interface{}, prefix string, depth int) 
 			field := models.FieldMapping{
 				Path:           path,
 				Name:           fieldName,
-				Type:           getStringOrDefault(fieldMap, "type", "-"),
-				Analyzer:       getStringOrDefault(fieldMap, "analyzer", "-"),
-				SearchAnalyzer: getStringOrDefault(fieldMap, "search_analyzer", "-"),
-				Normalizer:     getStringOrDefault(fieldMap, "normalizer", "-"),
+				Type:           getStringOrDefault(fieldMap, "type"),
+				Analyzer:       getStringOrDefault(fieldMap, constants.AnalyzerField),
+				SearchAnalyzer: getStringOrDefault(fieldMap, constants.SearchAnalyzerField),
+				Normalizer:     getStringOrDefault(fieldMap, constants.NormalizerField),
 				Index:          getBoolAsString(fieldMap, "index", "true"),
 				Store:          getBoolAsString(fieldMap, "store", "false"),
 				Depth:          depth,
@@ -379,17 +264,20 @@ func extractFields(properties map[string]interface{}, prefix string, depth int) 
 			} else {
 				fields = append(fields, field)
 			}
+			if multi, ok := fieldMap[constants.TermVectorFields].(map[string]interface{}); ok {
+				fields = append(fields, extractFields(multi, path, depth+1)...)
+			}
 		}
 	}
 
 	return fields
 }
 
-func getStringOrDefault(m map[string]interface{}, key, defaultVal string) string {
+func getStringOrDefault(m map[string]interface{}, key string) string {
 	if val, ok := m[key].(string); ok {
 		return val
 	}
-	return defaultVal
+	return constants.DashString
 }
 
 func getBoolAsString(m map[string]interface{}, key, defaultVal string) string {
@@ -411,14 +299,24 @@ func (s *indexService) GetIndexSettings(ctx context.Context, indexName string) (
 	var settings []models.IndexSettingInfo
 
 	// Iterate through index settings (response format: {indexName: {settings: {...}}})
-	for _, indexData := range settingsData {
+	for source, indexData := range settingsData {
 		if indexMap, ok := indexData.(map[string]interface{}); ok {
 			if settingsMap, ok := indexMap["settings"].(map[string]interface{}); ok {
-				settings = flattenSettings(settingsMap, "")
+				rows := flattenSettings(settingsMap, "")
+				for i := range rows {
+					rows[i].SourceIndex = source
+				}
+				settings = append(settings, rows...)
 			}
 		}
 	}
 
+	slices.SortFunc(settings, func(a, b models.IndexSettingInfo) int {
+		if a.SourceIndex != b.SourceIndex {
+			return strings.Compare(a.SourceIndex, b.SourceIndex)
+		}
+		return strings.Compare(a.Key, b.Key)
+	})
 	return settings, nil
 }
 

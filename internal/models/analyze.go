@@ -11,4 +11,3 @@ type AnalyzeToken struct {
 type AnalyzeResult struct {
 	Tokens []AnalyzeToken `json:"tokens"`
 }
-

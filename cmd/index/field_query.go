@@ -13,8 +13,9 @@ import (
 )
 
 var existsCmd = &cobra.Command{
-	Use:   "exists",
-	Short: "Count documents by field (exists or exact term)",
+	Use:     "exists",
+	Short:   "Count documents by field (exists or exact term)",
+	Example: "  escope index exists --name products --field variants.color --nested",
 	Long: `Runs _count on the index or alias given by --name.
 
 Without --value: exists query (documents that have the field).
@@ -26,30 +27,28 @@ Use --nested for nested fields: path is the first segment of --field
 	SilenceErrors:      true,
 	DisableSuggestions: true,
 	Args:               cobra.ExactArgs(0),
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		name, _ := cmd.Flags().GetString("name")
 		field, _ := cmd.Flags().GetString("field")
 		value, _ := cmd.Flags().GetString("value")
 		nested, _ := cmd.Flags().GetBool("nested")
 
 		name = resolveIndexName(name)
-		if name == "" || field == "" {
-			if name == "" {
-				printIndexNameRequired()
-			} else {
-				fmt.Println("Error: --field is required")
-			}
-			fmt.Println("Usage: escope index exists [--name <index-or-alias>] --field <field> [--value <exact>] [--nested]")
-			return
+		if name == "" {
+			return indexNameRequired()
+		}
+		if field == "" {
+			return fmt.Errorf("--field is required")
 		}
 
-		runFieldExists(name, field, value, nested)
+		return runFieldExists(name, field, value, nested)
 	},
 }
 
 var cardinalityCmd = &cobra.Command{
-	Use:   "cardinality",
-	Short: "Approximate distinct values (cardinality aggregation)",
+	Use:     "cardinality",
+	Short:   "Approximate distinct values (cardinality aggregation)",
+	Example: "  escope index cardinality --name products --field brand",
 	Long: `Runs a cardinality aggregation on the given field (approximate unique values).
 
 Use --nested for values inside a nested mapping: path is the first segment of --field.
@@ -58,35 +57,32 @@ For analyzed text you usually need a .keyword (or other doc_values) subfield.`,
 	SilenceErrors:      true,
 	DisableSuggestions: true,
 	Args:               cobra.ExactArgs(0),
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		name, _ := cmd.Flags().GetString("name")
 		field, _ := cmd.Flags().GetString("field")
 		nested, _ := cmd.Flags().GetBool("nested")
 
 		name = resolveIndexName(name)
-		if name == "" || field == "" {
-			if name == "" {
-				printIndexNameRequired()
-			} else {
-				fmt.Println("Error: --field is required")
-			}
-			fmt.Println("Usage: escope index cardinality [--name <index-or-alias>] --field <field> [--nested]")
-			return
+		if name == "" {
+			return indexNameRequired()
+		}
+		if field == "" {
+			return fmt.Errorf("--field is required")
 		}
 
-		runFieldCardinality(name, field, nested)
+		return runFieldCardinality(name, field, nested)
 	},
 }
 
-func runFieldExists(indexName, field, value string, nested bool) {
+func runFieldExists(indexName, field, value string, nested bool) error {
 	client := elastic.NewClientWrapper(connection.GetClient())
 	indexService := services.NewIndexService(client)
 
-	count, err := util.ExecuteWithTimeout(func() (int64, error) {
-		return indexService.CountDocumentsByFieldQuery(context.Background(), indexName, field, value, nested)
+	count, err := util.ExecuteWithTimeout(func(ctx context.Context) (int64, error) {
+		return indexService.CountDocumentsByFieldQuery(ctx, indexName, field, value, nested)
 	})
-	if util.HandleServiceErrorWithReturn(err, "Field query") {
-		return
+	if err != nil {
+		return err
 	}
 
 	exists := "No"
@@ -104,17 +100,18 @@ func runFieldExists(indexName, field, value string, nested bool) {
 
 	formatter := ui.NewGenericTableFormatter()
 	fmt.Print(formatter.FormatTable(headers, rows))
+	return nil
 }
 
-func runFieldCardinality(indexName, field string, nested bool) {
+func runFieldCardinality(indexName, field string, nested bool) error {
 	client := elastic.NewClientWrapper(connection.GetClient())
 	indexService := services.NewIndexService(client)
 
-	distinct, err := util.ExecuteWithTimeout(func() (int64, error) {
-		return indexService.FieldValueCardinality(context.Background(), indexName, field, nested)
+	distinct, err := util.ExecuteWithTimeout(func(ctx context.Context) (int64, error) {
+		return indexService.FieldValueCardinality(ctx, indexName, field, nested)
 	})
-	if util.HandleServiceErrorWithReturn(err, "Cardinality query") {
-		return
+	if err != nil {
+		return err
 	}
 
 	headers := []string{"Approx. distinct values"}
@@ -124,6 +121,7 @@ func runFieldCardinality(indexName, field string, nested bool) {
 
 	formatter := ui.NewGenericTableFormatter()
 	fmt.Print(formatter.FormatTable(headers, rows))
+	return nil
 }
 
 func init() {
@@ -134,7 +132,7 @@ func init() {
 		cmd.Flags().StringP("name", "n", "", "Index or alias (defaults to index from 'escope index use')")
 		cmd.Flags().StringP("field", "f", "", "Field path (required)")
 		cmd.Flags().Bool("nested", false, nestedUsage)
-		cmd.MarkFlagRequired("field")
+		_ = cmd.MarkFlagRequired("field")
 	}
 
 	registerFieldQueryFlags(existsCmd, "Nested query: path is the first segment of --field (e.g. comments.author → path comments)")

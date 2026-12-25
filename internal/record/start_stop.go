@@ -1,13 +1,13 @@
 package record
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"syscall"
 	"time"
 
 	"github.com/mertbahardogan/escope/internal/config"
@@ -38,7 +38,7 @@ func resolveDesktopDir() (string, error) {
 		return "", err
 	}
 	dir := filepath.Join(home, constants.RecordDesktopDir)
-	if st, err := os.Stat(dir); err == nil && st.IsDir() {
+	if err := os.MkdirAll(dir, constants.PrivateDirMode); err == nil {
 		return dir, nil
 	}
 	return "", fmt.Errorf("desktop directory not found: %s", dir)
@@ -77,7 +77,7 @@ func readSession() (*Session, error) {
 	if err := yaml.Unmarshal(data, &s); err != nil {
 		return nil, err
 	}
-	if s.PID == 0 || s.LogPath == constants.EmptyString {
+	if s.PID <= 1 || s.LogPath == constants.EmptyString {
 		return nil, errors.New(constants.ErrRecordInvalidSession)
 	}
 	return &s, nil
@@ -92,7 +92,15 @@ func writeSession(s *Session) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, constants.PrivateFileMode)
+	if err != nil {
+		return err
+	}
+	_, writeErr := f.Write(data)
+	if err = errors.Join(writeErr, f.Close()); err != nil {
+		_ = os.Remove(path)
+	}
+	return err
 }
 
 func clearSession() error {
@@ -108,6 +116,9 @@ func clusterLogIdentity(cmd *cobra.Command) (alias string, host string) {
 	r := cmd.Root()
 	if v, _ := r.PersistentFlags().GetString("alias"); v != constants.EmptyString {
 		return v, host
+	}
+	if v, _ := r.PersistentFlags().GetString("host"); v != constants.EmptyString {
+		return constants.EmptyString, host
 	}
 	if ah, err := config.GetActiveHost(); err == nil && ah != constants.EmptyString {
 		return ah, host
@@ -136,19 +147,55 @@ func daemonChildPersistentArgs(cmd *cobra.Command) []string {
 	return out
 }
 
-func StartRecording(cmd *cobra.Command) error {
-	if s, err := readSession(); err == nil {
-		if processAlive(s.PID) {
-			return fmt.Errorf("record is already running (pid %d); run `escope record stop` before starting again", s.PID)
-		}
-		_ = clearSession()
+func ApplyDaemonConnection(cmd *cobra.Command) error {
+	var args []string
+	if err := json.NewDecoder(cmd.InOrStdin()).Decode(&args); err != nil {
+		return err
 	}
+	if err := cmd.Root().PersistentFlags().Parse(args); err != nil {
+		return err
+	}
+	return connection.ApplyPersistentConnection(cmd)
+}
+
+func StartRecording(cmd *cobra.Command) error {
 	if err := connection.ApplyPersistentConnection(cmd); err != nil {
 		return err
 	}
 	intervalSec, err := cmd.Flags().GetInt("interval")
 	if err != nil {
 		return err
+	}
+	alias, _ := clusterLogIdentity(cmd)
+	if alias != constants.EmptyString {
+		return startRecording(alias, intervalSec, []string{"-a", alias})
+	}
+	return startRecording(alias, intervalSec, daemonChildPersistentArgs(cmd))
+}
+
+func DashboardStarter(cmd *cobra.Command) func(string, string, int) error {
+	flags := cmd.Root().PersistentFlags()
+	host, _ := flags.GetString("host")
+	saved, _ := flags.GetString("alias")
+	args := daemonChildPersistentArgs(cmd)
+	return func(alias, target string, seconds int) error {
+		if host != "" && saved == "" {
+			return startRecording(constants.EmptyString, seconds, args)
+		}
+		cfg, err := config.LoadHost(alias)
+		if err != nil || cfg.Host != target {
+			return errors.New(constants.WebBadHost)
+		}
+		return startRecording(alias, seconds, []string{"-a", alias})
+	}
+}
+
+func startRecording(alias string, intervalSec int, args []string) error {
+	if s, err := readSession(); err == nil {
+		if processAlive(s.PID) {
+			return fmt.Errorf("record is already running (pid %d); run `escope record stop` before starting again", s.PID)
+		}
+		_ = clearSession()
 	}
 	if err := ValidateRecordIntervalSeconds(intervalSec); err != nil {
 		return err
@@ -161,11 +208,23 @@ func StartRecording(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.Create(logPath)
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, constants.PrivateFileMode)
+	if os.IsExist(err) {
+		f, err = os.CreateTemp(filepath.Dir(logPath), constants.RecordLogFilenamePrefix+"*"+constants.RecordLogFileExtension)
+		if err == nil {
+			logPath = f.Name()
+			absPath = logPath
+		}
+	}
 	if err != nil {
 		return err
 	}
-	alias, _ := clusterLogIdentity(cmd)
+	started := false
+	defer func() {
+		if !started {
+			_ = os.Remove(logPath)
+		}
+	}()
 	if err := writeLogHeader(f, alias, intervalSec); err != nil {
 		f.Close()
 		return err
@@ -173,34 +232,40 @@ func StartRecording(cmd *cobra.Command) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	child := append([]string{}, os.Args[0])
-	child = append(child, daemonChildPersistentArgs(cmd)...)
-	child = append(child, "record", "daemon", "--log", logPath, "--interval", strconv.Itoa(intervalSec))
-	c := exec.Command(child[0], child[1:]...)
-	c.Stdin = nil
-	c.Stdout = nil
-	c.Stderr = nil
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer writer.Close()
+	c := exec.Command(os.Args[0], "record", "daemon", "--log", logPath, "--interval", strconv.Itoa(intervalSec))
+	c.Stdin = reader
 	prepareDetachedChild(c)
-	if err := c.Start(); err != nil {
+	err = c.Start()
+	_ = reader.Close()
+	if err != nil {
 		return err
 	}
 	pid := c.Process.Pid
-	_ = c.Process.Release()
 	if err := writeSession(&Session{PID: pid, LogPath: logPath}); err != nil {
+		_ = c.Process.Kill()
+		_ = c.Wait()
 		return err
 	}
+	if err = json.NewEncoder(writer).Encode(args); err != nil {
+		_ = c.Process.Kill()
+		_ = c.Wait()
+		_ = clearSession()
+		return err
+	}
+	started = true
+	go func() { _ = c.Wait() }()
 	fmt.Printf("Recording to %s (pid %d)\n", absPath, pid)
 	return nil
 }
 
 func StopRecording() error {
-	s, err := readSession()
-	if err != nil {
+	if _, err := readSession(); err != nil {
 		return err
 	}
-	if proc, err := os.FindProcess(s.PID); err == nil {
-		_ = proc.Signal(syscall.SIGTERM)
-	}
-	_ = clearSession()
-	return nil
+	return clearSession()
 }

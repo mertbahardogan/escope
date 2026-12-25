@@ -3,6 +3,7 @@ package components
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/mertbahardogan/escope/internal/ui/styles"
 )
@@ -46,12 +47,12 @@ func (t *Table) Render(headers []string, rows [][]string) string {
 func (t *Table) calculateWidths(headers []string, rows [][]string) []int {
 	widths := make([]int, len(headers))
 	for i, h := range headers {
-		widths[i] = len(h)
+		widths[i] = utf8.RuneCountInString(h)
 	}
 	for _, row := range rows {
 		for i, col := range row {
-			if i < len(widths) && len(col) > widths[i] {
-				widths[i] = len(col)
+			if width := utf8.RuneCountInString(col); i < len(widths) && width > widths[i] {
+				widths[i] = width
 			}
 		}
 	}
@@ -62,7 +63,7 @@ func (t *Table) buildRowFormat(widths []int) string {
 	var builder strings.Builder
 	for _, w := range widths {
 		builder.WriteString(t.border.Vertical + " %-")
-		builder.WriteString(fmt.Sprintf("%d", w))
+		fmt.Fprintf(&builder, "%d", w)
 		builder.WriteString("s ")
 	}
 	builder.WriteString(t.border.Vertical + "\n")

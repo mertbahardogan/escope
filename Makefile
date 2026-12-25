@@ -3,21 +3,14 @@
 # Binary name
 BINARY_NAME=escope
 
-# Elasticsearch configuration (loaded from active host in local config file)
-ACTIVE_HOST=$(shell grep "active_host:" ~/.escope.yaml | awk '{print $$2}')
-PROD_ES_HOST=$(shell grep -A 4 "$(ACTIVE_HOST):" ~/.escope.yaml | grep "host:" | awk '{print $$2}')
-PROD_ES_USER=$(shell grep -A 4 "$(ACTIVE_HOST):" ~/.escope.yaml | grep "username:" | awk '{print $$2}')
-PROD_ES_PASS=$(shell grep -A 4 "$(ACTIVE_HOST):" ~/.escope.yaml | grep "password:" | awk '{print $$2}')
-
 # Go parameters
 GOCMD=go
 GOBUILD=$(GOCMD) build
 GOCLEAN=$(GOCMD) clean
-GOGET=$(GOCMD) get
 GOMOD=$(GOCMD) mod
 
 
-.PHONY: all build clean deps fmt lint help install run test-commands
+.PHONY: all build clean tidy fmt lint help install run dev release test test-go test-web test-coverage test-go-coverage test-e2e test-commands
 
 # Default target
 all: clean build
@@ -77,140 +70,87 @@ release: clean
 	@echo "Release build complete"
 
 
+test: test-go test-web
+
+test-go:
+	$(GOCMD) test ./...
+
+internal/webui/node_modules/.package-lock.json: internal/webui/package.json internal/webui/package-lock.json
+	npm --prefix internal/webui ci --ignore-scripts --no-audit --no-fund
+
+test-web: internal/webui/node_modules/.package-lock.json
+	@mkdir -p build
+	node --test --experimental-test-coverage --test-coverage-include='internal/webui/static/*.js' --test-coverage-lines=80 \
+		--test-reporter=spec --test-reporter-destination=stdout \
+		--test-reporter=lcov --test-reporter-destination=build/web-coverage.info internal/webui/*_test.mjs
+
+test-coverage: test-go-coverage test-web
+
+test-go-coverage:
+	$(GOCMD) test -race -coverpkg=./... -coverprofile=coverage.out ./...
+	$(GOCMD) tool cover -func=coverage.out > coverage.txt
+	$(GOCMD) tool cover -html=coverage.out -o coverage.html
+	@tail -1 coverage.txt
+	@awk '$$1 == "total:" {coverage = $$NF + 0} END {if (coverage < 80) {print "Go statement coverage must be at least 80%"; exit 1}}' coverage.txt
+
+test-e2e: build
+	python3 -B -m unittest discover -v -s tests/e2e
+
 test-commands: build
-	@echo "Testing all escope commands..."
-
-	@echo "1. Testing root command (connection check)..."
-	-./$(BINARY_NAME) --host $(PROD_ES_HOST) --username $(PROD_ES_USER) --password "$(PROD_ES_PASS)" --secure
-	@echo ""
-	@echo "2. Testing basic commands..."
-	-./$(BINARY_NAME) --help
-	@echo ""
-	@echo "3. Testing config commands..."
-	-./$(BINARY_NAME) config list
-	@echo ""
-	@echo "3b. Testing config current command..."
-	-./$(BINARY_NAME) config current
-	@echo ""
-	@echo "3c. Testing config timeout command..."
-	-./$(BINARY_NAME) config timeout
-	@echo ""
-	@echo "3d. Testing config get command..."
-	-./$(BINARY_NAME) config get
-	@echo ""
-	@echo "3e. Testing config switch command..."
-	-./$(BINARY_NAME) config switch $(ACTIVE_HOST)
-	@echo ""
-	@echo "4. Testing cluster command..."
-	-./$(BINARY_NAME) cluster
-	@echo ""
-	@echo "5. Testing check command..."
-	-./$(BINARY_NAME) check
-	@echo ""
-	@echo "5b. Testing check command with duration flag..."
-	-./$(BINARY_NAME) check --duration 10s
-	@echo ""
-	@echo "5c. Testing check command with interval flag..."
-	-./$(BINARY_NAME) check --duration 6s --interval 2s
-	@echo ""
-	@echo "6. Testing node command..."
-	-./$(BINARY_NAME) node
-	@echo ""
-	@echo "7. Testing node gc command..."
-	-./$(BINARY_NAME) node gc
-	@echo ""
-	@echo "7b. Testing node gc command with name flag..."
-	-./$(BINARY_NAME) node gc --name="*"
-	@echo ""
-	@echo "8. Testing index command..."
-	-./$(BINARY_NAME) index
-	@echo ""
-	@echo "8b. Testing index command with name flag..."
-	-./$(BINARY_NAME) index --name="*"
-	@echo ""
-	@echo "8c. Testing index command with top flag..."
-	-timeout 5s ./$(BINARY_NAME) index --name="*" --top
-	@echo ""
-	@echo "8d. Testing index use command (current selection)..."
-	-./$(BINARY_NAME) index use
-	@echo ""
-	@echo "9. Testing index system command..."
-	-./$(BINARY_NAME) index system
-	@echo ""
-	@echo "10. Testing index sort command..."
-	-./$(BINARY_NAME) index sort size
-	@echo ""
-	@echo "10b. Testing index mapping command..."
-	-./$(BINARY_NAME) index mapping --name="*"
-	@echo ""
-	@echo "10c. Testing index settings command..."
-	-./$(BINARY_NAME) index settings --name="*"
-	@echo ""
-	@echo "10d. Testing index analyzer command..."
-	-./$(BINARY_NAME) index analyzer --name="*"
-	@echo ""
-	@echo "10e. Testing index exists command..."
-	-./$(BINARY_NAME) index exists --name="*" --field _id
-	@echo ""
-	@echo "10f. Testing index exists with nested flag (path = first segment of --field)..."
-	-./$(BINARY_NAME) index exists --name="*" --field a.b --nested
-	@echo ""
-	@echo "10g. Testing index cardinality command..."
-	-./$(BINARY_NAME) index cardinality --name="*" --field _id
-	@echo ""
-	@echo "10h. Testing index exists with --value (term query)..."
-	-./$(BINARY_NAME) index exists --name="*" --field _id --value "__unlikely_doc_id__"
-	@echo ""
-	@echo "11. Testing shard command..."
-	-./$(BINARY_NAME) shard
-	@echo ""
-	@echo "12. Testing shard dist command..."
-	-./$(BINARY_NAME) shard dist
-	@echo ""
-	@echo "13. Testing shard system command..."
-	-./$(BINARY_NAME) shard system
-	@echo ""
-	@echo "14. Testing shard sort command..."
-	-./$(BINARY_NAME) shard sort size
-	@echo ""
-	@echo "15. Testing segments command..."
-	-./$(BINARY_NAME) segments
-	@echo ""
-	@echo "16. Testing lucene command..."
-	-./$(BINARY_NAME) lucene
-	@echo ""
-	@echo "16b. Testing lucene command with name flag..."
-	-./$(BINARY_NAME) lucene --name="*"
-	@echo ""
-	@echo "17. Testing node dist command..."
-	-./$(BINARY_NAME) node dist
-	@echo ""
-	@echo "18. Testing termvectors command..."
-	-./$(BINARY_NAME) termvectors test-index test-doc --fields content,title
-	@echo ""
-	@echo "19. Testing analyze command..."
-	-./$(BINARY_NAME) analyze standard "Hello World Test"
-	@echo ""
-	@echo "19b. Testing analyze command with tokenizer type..."
-	-./$(BINARY_NAME) analyze whitespace "Hello World Test" --type tokenizer
-	@echo ""
-	@echo "19c. Testing calculator command help..."
-	-./$(BINARY_NAME) calculator --help
-	@echo ""
-	@echo "19d. Testing calculator --clear (session file)..."
-	-./$(BINARY_NAME) calculator --clear
-	@echo ""
-	@echo "19e. Testing record command help..."
-	-./$(BINARY_NAME) record --help
-	-./$(BINARY_NAME) record start --help
-	-./$(BINARY_NAME) record start --interval 45 --help
-	-./$(BINARY_NAME) record stop
-
-	@echo ""
-	@echo "20. Testing upgrade command..."
-	-./$(BINARY_NAME) upgrade
-	@echo ""
-	@echo "All commands tested!"
+	@./$(BINARY_NAME) --help >/dev/null
+	@./$(BINARY_NAME) analyze --help >/dev/null
+	@./$(BINARY_NAME) calculator --help >/dev/null
+	@./$(BINARY_NAME) calculator knn --help >/dev/null
+	@./$(BINARY_NAME) check --help >/dev/null
+	@./$(BINARY_NAME) cluster --help >/dev/null
+	@./$(BINARY_NAME) cluster caches --help >/dev/null
+	@./$(BINARY_NAME) cluster hot-threads --help >/dev/null
+	@./$(BINARY_NAME) cluster overview --help >/dev/null
+	@./$(BINARY_NAME) cluster ping --help >/dev/null
+	@./$(BINARY_NAME) config --help >/dev/null
+	@./$(BINARY_NAME) config clear --help >/dev/null
+	@./$(BINARY_NAME) config current --help >/dev/null
+	@./$(BINARY_NAME) config delete --help >/dev/null
+	@./$(BINARY_NAME) config get --help >/dev/null
+	@./$(BINARY_NAME) config list --help >/dev/null
+	@./$(BINARY_NAME) config switch --help >/dev/null
+	@./$(BINARY_NAME) config timeout --help >/dev/null
+	@./$(BINARY_NAME) hot-threads --help >/dev/null
+	@./$(BINARY_NAME) index --help >/dev/null
+	@./$(BINARY_NAME) index analyzer --help >/dev/null
+	@./$(BINARY_NAME) index cardinality --help >/dev/null
+	@./$(BINARY_NAME) index disk-usage --help >/dev/null
+	@./$(BINARY_NAME) index exists --help >/dev/null
+	@./$(BINARY_NAME) index mapping --help >/dev/null
+	@./$(BINARY_NAME) index settings --help >/dev/null
+	@./$(BINARY_NAME) index sort --help >/dev/null
+	@./$(BINARY_NAME) index system --help >/dev/null
+	@./$(BINARY_NAME) index use --help >/dev/null
+	@./$(BINARY_NAME) lucene --help >/dev/null
+	@./$(BINARY_NAME) node --help >/dev/null
+	@./$(BINARY_NAME) node dist --help >/dev/null
+	@./$(BINARY_NAME) node gc --help >/dev/null
+	@./$(BINARY_NAME) node hot-threads --help >/dev/null
+	@./$(BINARY_NAME) node tasks --help >/dev/null
+	@./$(BINARY_NAME) record --help >/dev/null
+	@./$(BINARY_NAME) record hot-threads --help >/dev/null
+	@./$(BINARY_NAME) record jvm --help >/dev/null
+	@./$(BINARY_NAME) record log --help >/dev/null
+	@./$(BINARY_NAME) record pressure --help >/dev/null
+	@./$(BINARY_NAME) record recurring-queries --help >/dev/null
+	@./$(BINARY_NAME) record start --help >/dev/null
+	@./$(BINARY_NAME) record status --help >/dev/null
+	@./$(BINARY_NAME) record stop --help >/dev/null
+	@./$(BINARY_NAME) record vector-cache --help >/dev/null
+	@./$(BINARY_NAME) segments --help >/dev/null
+	@./$(BINARY_NAME) shard --help >/dev/null
+	@./$(BINARY_NAME) shard dist --help >/dev/null
+	@./$(BINARY_NAME) shard sort --help >/dev/null
+	@./$(BINARY_NAME) shard system --help >/dev/null
+	@./$(BINARY_NAME) termvectors --help >/dev/null
+	@./$(BINARY_NAME) upgrade --help >/dev/null
+	@./$(BINARY_NAME) web --help >/dev/null
+	@echo "Command help checks passed"
 
 # Show help
 help:
@@ -224,5 +164,11 @@ help:
 	@echo "  run          - Build and run the application"
 	@echo "  dev          - Run with hot reload (requires air)"
 	@echo "  release      - Create release build"
-	@echo "  test-commands - Test all commands (including upgrade)"
+	@echo "  test         - Run Go and web UI tests"
+	@echo "  test-go      - Run Go tests"
+	@echo "  test-web     - Test the dashboard and enforce 80% JavaScript line coverage"
+	@echo "  test-coverage - Check both coverage thresholds and run Go race checks"
+	@echo "  test-go-coverage - Check for races and enforce 80% Go statement coverage"
+	@echo "  test-e2e     - Test CLI and Chromium with isolated Elasticsearch clusters"
+	@echo "  test-commands - Check CLI help without contacting a cluster"
 	@echo "  help         - Show this help message"

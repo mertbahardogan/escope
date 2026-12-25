@@ -1,13 +1,11 @@
 package node
 
 import (
-	"context"
-	"errors"
 	"fmt"
+
 	"github.com/mertbahardogan/escope/internal/connection"
 	"github.com/mertbahardogan/escope/internal/constants"
 	"github.com/mertbahardogan/escope/internal/elastic"
-	"github.com/mertbahardogan/escope/internal/models"
 	"github.com/mertbahardogan/escope/internal/services"
 	"github.com/mertbahardogan/escope/internal/ui"
 	"github.com/mertbahardogan/escope/internal/util"
@@ -17,24 +15,18 @@ import (
 var nodeDistCmd = &cobra.Command{
 	Use:           "dist",
 	Short:         "Show node distribution analysis",
+	Long:          "Compare shard placement and load across nodes in the selected cluster.",
+	Example:       "  escope node dist",
+	Args:          cobra.NoArgs,
 	SilenceErrors: true,
-	Run: func(cmd *cobra.Command, args []string) {
-		ctx := context.Background()
-
+	RunE: func(cmd *cobra.Command, args []string) error {
 		client := elastic.NewClientWrapper(connection.GetClient())
 		nodeService := services.NewNodeService(client)
 
 		shardService := services.NewShardService(client)
-		shards, err := util.ExecuteWithTimeout(func() ([]models.ShardInfo, error) {
-			return shardService.GetAllShardInfos(ctx)
-		})
+		shards, err := util.ExecuteWithTimeout(shardService.GetAllShardInfos)
 		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
-				fmt.Printf("Shard info fetch failed: %s\n", constants.MsgTimeoutGeneric)
-			} else {
-				fmt.Printf("Shard info fetch failed: %v\n", err)
-			}
-			return
+			return err
 		}
 
 		nodeNameToIP := make(map[string]string)
@@ -44,28 +36,14 @@ var nodeDistCmd = &cobra.Command{
 			}
 		}
 
-		nodeStats, err := util.ExecuteWithTimeout(func() ([]models.NodeStat, error) {
-			return nodeService.GetNodeStats(ctx)
-		})
+		nodeStats, err := util.ExecuteWithTimeout(nodeService.GetNodeStats)
 		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
-				fmt.Printf("Node stats check failed: %s\n", constants.MsgTimeoutGeneric)
-			} else {
-				fmt.Printf("Node stats check failed: %v\n", err)
-			}
-			return
+			return err
 		}
 
-		balance, err := util.ExecuteWithTimeout(func() (*models.BalanceAnalysis, error) {
-			return nodeService.AnalyzeNodeBalance(ctx)
-		})
+		balance, err := util.ExecuteWithTimeout(nodeService.AnalyzeNodeBalance)
 		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
-				fmt.Printf("Node balance analysis failed: %s\n", constants.MsgTimeoutGeneric)
-			} else {
-				fmt.Printf("Node balance analysis failed: %v\n", err)
-			}
-			return
+			return err
 		}
 		if len(nodeStats) > 0 {
 			headers := []string{"Primary", "Replica", "Total", "Indices", "IP", "Name"}
@@ -104,5 +82,6 @@ var nodeDistCmd = &cobra.Command{
 		} else {
 			fmt.Printf("No node statistics available\n")
 		}
+		return nil
 	},
 }

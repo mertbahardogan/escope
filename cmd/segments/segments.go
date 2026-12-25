@@ -1,9 +1,10 @@
 package segments
 
 import (
-	"context"
-	"errors"
 	"fmt"
+	"sort"
+	"strconv"
+
 	"github.com/mertbahardogan/escope/cmd/core"
 	"github.com/mertbahardogan/escope/cmd/util"
 	"github.com/mertbahardogan/escope/internal/connection"
@@ -14,27 +15,22 @@ import (
 	"github.com/mertbahardogan/escope/internal/ui"
 	internalUtil "github.com/mertbahardogan/escope/internal/util"
 	"github.com/spf13/cobra"
-	"sort"
 )
 
 var segmentsCmd = &cobra.Command{
 	Use:           "segments",
 	Short:         "Show segment analysis and optimization recommendations",
+	Long:          "Review segment counts, memory use and estimated average segment sizes by index.",
+	Example:       "  escope segments",
+	Args:          cobra.NoArgs,
 	SilenceErrors: true,
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		client := elastic.NewClientWrapper(connection.GetClient())
 		segmentsService := services.NewSegmentsService(client)
 
-		segments, err := internalUtil.ExecuteWithTimeout(func() ([]models.SegmentInfo, error) {
-			return segmentsService.GetSegmentsInfo(context.Background())
-		})
+		segments, err := internalUtil.ExecuteWithTimeout(segmentsService.GetSegmentsInfo)
 		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
-				fmt.Printf("Segments info fetch failed: %s\n", constants.MsgTimeoutGeneric)
-			} else {
-				fmt.Printf("Segments info fetch failed: %v\n", err)
-			}
-			return
+			return err
 		}
 
 		var filteredSegments []models.SegmentInfo
@@ -46,54 +42,31 @@ var segmentsCmd = &cobra.Command{
 
 		if len(filteredSegments) == 0 {
 			fmt.Println("No indices found with segments")
-			return
+			return nil
 		}
 
-		headers := []string{"Segments", "Memory", "Avg Mem/Seg", "Index"}
+		headers := []string{"Segments", "Memory", "Avg Mem/Seg", "Store", "Est. Size/Seg", "Index"}
 		rows := make([][]string, 0, len(filteredSegments))
-
-		var indexStats []struct {
-			Name         string
-			SegmentCount int
-			TotalMemory  string
-			AvgMemPerSeg string
-		}
-
-		for _, seg := range filteredSegments {
-			avgMemPerSeg := "0b"
-			if seg.SegmentCount > 0 {
-				avgMemPerSeg = util.FormatBytes(seg.SizeBytes / int64(seg.SegmentCount))
+		sort.Slice(filteredSegments, func(i, j int) bool {
+			if filteredSegments[i].SegmentCount == filteredSegments[j].SegmentCount {
+				return filteredSegments[i].Index < filteredSegments[j].Index
 			}
-
-			indexStats = append(indexStats, struct {
-				Name         string
-				SegmentCount int
-				TotalMemory  string
-				AvgMemPerSeg string
-			}{
-				Name:         seg.Index,
-				SegmentCount: seg.SegmentCount,
-				TotalMemory:  util.FormatBytes(seg.SizeBytes),
-				AvgMemPerSeg: avgMemPerSeg,
-			})
-		}
-
-		sort.Slice(indexStats, func(i, j int) bool {
-			return indexStats[i].SegmentCount > indexStats[j].SegmentCount
+			return filteredSegments[i].SegmentCount > filteredSegments[j].SegmentCount
 		})
-
-		for _, stat := range indexStats {
-			row := []string{
-				fmt.Sprintf("%d", stat.SegmentCount),
-				stat.TotalMemory,
-				stat.AvgMemPerSeg,
-				stat.Name,
+		for _, seg := range filteredSegments {
+			memory, size := constants.DashString, constants.DashString
+			if seg.SegmentCount > 0 {
+				memory = util.FormatBytes(seg.SizeBytes / int64(seg.SegmentCount))
+				if seg.StoreBytes > 0 {
+					size = util.FormatBytes(seg.StoreBytes / int64(seg.SegmentCount))
+				}
 			}
-			rows = append(rows, row)
+			rows = append(rows, []string{strconv.Itoa(seg.SegmentCount), util.FormatBytes(seg.SizeBytes), memory, util.FormatBytes(seg.StoreBytes), size, seg.Index})
 		}
 
 		formatter := ui.NewGenericTableFormatter()
 		fmt.Print(formatter.FormatTable(headers, rows))
+		return nil
 	},
 }
 

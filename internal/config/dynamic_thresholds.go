@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+
 	"github.com/mertbahardogan/escope/internal/interfaces"
 )
 

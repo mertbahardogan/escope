@@ -83,6 +83,7 @@ func (c *IndexStatsCache) SetSnapshot(snapshot *IndexStatsSnapshot) {
 
 // FieldMapping represents a single field's mapping info for flat display
 type FieldMapping struct {
+	SourceIndex    string
 	Path           string
 	Name           string // Just the field name (without parent path)
 	Type           string
@@ -96,6 +97,7 @@ type FieldMapping struct {
 
 // IndexSettingInfo represents a single setting for flat display
 type IndexSettingInfo struct {
-	Key   string
-	Value string
+	SourceIndex string
+	Key         string
+	Value       string
 }

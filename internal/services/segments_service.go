@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"fmt"
+
 	"github.com/mertbahardogan/escope/internal/constants"
 	"github.com/mertbahardogan/escope/internal/interfaces"
 	"github.com/mertbahardogan/escope/internal/models"
@@ -50,6 +51,11 @@ func (s *segmentsService) parseSegmentsData(statsData map[string]interface{}) []
 				segmentInfo.SizeBytes = int64(sizeBytes)
 			}
 
+			if store, ok := total[constants.StoreField].(map[string]any); ok {
+				if size, ok := store[constants.SizeInBytesField].(float64); ok {
+					segmentInfo.StoreBytes = int64(size)
+				}
+			}
 			segments = append(segments, segmentInfo)
 		}
 	}

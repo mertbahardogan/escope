@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -56,6 +57,7 @@ func (m ClusterModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.loading = false
 		if msg.err != nil {
 			m.err = msg.err
+			return m, tea.Quit
 		} else {
 			m.stats = msg.stats
 			m.err = nil
@@ -81,7 +83,7 @@ func (m ClusterModel) renderOutput() string {
 	b.WriteString("\n\n")
 
 	if m.err != nil {
-		b.WriteString(fmt.Sprintf("Error: %v\n", m.err))
+		fmt.Fprintf(&b, "Error: %v\n", m.err)
 		return b.String()
 	}
 
@@ -100,9 +102,7 @@ func (m ClusterModel) renderOutput() string {
 
 func (m ClusterModel) fetchStats() tea.Cmd {
 	return func() tea.Msg {
-		stats, err := util.ExecuteWithTimeout(func() (*models.ClusterStats, error) {
-			return m.service.GetClusterStats(context.Background())
-		})
+		stats, err := util.ExecuteWithTimeout(m.service.GetClusterStats)
 		if err != nil {
 			if errors.Is(err, context.DeadlineExceeded) {
 				return statsMsg{err: fmt.Errorf("failed to get cluster health: %s", constants.MsgTimeoutGeneric)}
@@ -171,9 +171,12 @@ func (m ClusterModel) renderMetrics() string {
 		{"Documents", util.FormatDocsCount(m.stats.TotalDocuments)},
 		{"Primary Shards", fmt.Sprintf("%d", m.stats.PrimaryShards)},
 		{"Total Shards", fmt.Sprintf("%d", m.stats.TotalShards)},
-		{"Avg Shard Size", fmt.Sprintf("%.2f GB", m.stats.AvgShardSizeGB)},
+		{"Avg Shard Size", fmt.Sprintf("%.2f GiB", m.stats.AvgShardSizeGB)},
 	}
 
+	if m.stats.CPUReportingNodes > 0 {
+		rows = append(rows, []string{"Max CPU", fmt.Sprintf("%.1f%% · %s", m.stats.MaxCPUPercent, m.stats.MaxCPUNode)}, []string{"Avg CPU", fmt.Sprintf("%.1f%%", m.stats.AvgCPUPercent)})
+	}
 	return m.table.Render(headers, rows)
 }
 
@@ -197,7 +200,20 @@ func (m ClusterModel) renderSystem() string {
 }
 
 func RunClusterTUI(service services.ClusterService) error {
-	p := tea.NewProgram(NewClusterModel(service))
-	_, err := p.Run()
-	return err
+	if stat, err := os.Stdout.Stat(); err == nil && stat.Mode()&os.ModeCharDevice == 0 {
+		m := NewClusterModel(service)
+		stats, err := util.ExecuteWithTimeout(service.GetClusterStats)
+		if err != nil {
+			return err
+		}
+		m.stats = stats
+		fmt.Print(m.renderOutput())
+		return nil
+	}
+	p := tea.NewProgram(NewClusterModel(service), tea.WithInput(nil))
+	model, err := p.Run()
+	if err != nil {
+		return err
+	}
+	return model.(ClusterModel).err
 }

@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"fmt"
+
 	"github.com/mertbahardogan/escope/internal/constants"
 	"github.com/mertbahardogan/escope/internal/interfaces"
 	"github.com/mertbahardogan/escope/internal/models"
@@ -156,13 +157,7 @@ func (s *luceneService) parseLuceneStats(indexName string, segments, indexing ma
 		stats.MaxUnsafeAutoIDTimestamp = int64(maxUnsafeAutoIDTimestamp)
 	}
 
-	if indexMemory, ok := indexing[constants.IndexMemoryField].(map[string]interface{}); ok {
-		if totalBytes, ok := indexMemory[constants.TotalInBytesField].(float64); ok {
-			stats.IndexMemoryBytes = int64(totalBytes)
-			stats.IndexMemory = models.FormatBytes(int64(totalBytes))
-		}
-	}
-
+	readIndexMemory(&stats, indexing)
 	if stats.TermsMemory == constants.EmptyString {
 		stats.TermsMemory = constants.ZeroByteString
 	}
@@ -191,4 +186,13 @@ func (s *luceneService) parseLuceneStats(indexName string, segments, indexing ma
 	}
 
 	return stats
+}
+
+func readIndexMemory(stats *models.LuceneStats, indexing map[string]any) {
+	if indexMemory, ok := indexing[constants.IndexMemoryField].(map[string]interface{}); ok {
+		if totalBytes, ok := indexMemory[constants.TotalInBytesField].(float64); ok {
+			stats.IndexMemoryBytes = int64(totalBytes)
+			stats.IndexMemory = models.FormatBytes(int64(totalBytes))
+		}
+	}
 }

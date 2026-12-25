@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -11,6 +12,8 @@ import (
 	"github.com/mertbahardogan/escope/internal/calculator"
 	"github.com/mertbahardogan/escope/internal/calculatorsession"
 	"github.com/mertbahardogan/escope/internal/constants"
+	"github.com/mertbahardogan/escope/internal/monitor"
+	"github.com/mertbahardogan/escope/internal/ui"
 	"github.com/mertbahardogan/escope/internal/ui/components"
 	"github.com/mertbahardogan/escope/internal/util"
 )
@@ -26,9 +29,16 @@ var calcFieldNames = []string{
 	"Write throughput (rps)",
 	"RAM per data node (GiB)",
 	"Disk per data node (GiB)",
+	"kNN dimensions (0 off)",
+	"Quantization (←/→)",
+	"HNSW M",
+	"Vectors per document",
+	"OS reserve / node (GiB)",
+	"Size incl. vectors (←/→)",
 }
 
 type CalculatorHeader struct {
+	Index     *monitor.IndexSizing
 	HostAlias string
 	Status    string
 }
@@ -43,36 +53,12 @@ type CalculatorModel struct {
 	header   *CalculatorHeader
 }
 
-func defaultCalculatorFields() []string {
-	return []string{
-		"3",
-		"0",
-		"3",
-		"2",
-		"90",
-		"10000000",
-		"50",
-		"50",
-		"64",
-		"2000",
-	}
-}
-
 func NewCalculatorModel(seed *calculator.Inputs, fromSnapshot bool, header *CalculatorHeader) *CalculatorModel {
-	fields := defaultCalculatorFields()
+	fields := calculator.DefaultFields()
 	focus, scroll := 0, 0
 
 	if seed != nil {
-		fields[0] = itoaOrEmpty(seed.DataNodes)
-		fields[1] = itoaOrEmpty(seed.DedicatedMasters)
-		fields[2] = itoaOrEmpty(seed.Shards)
-		fields[3] = itoaOrEmpty(seed.ReplicasPerShard)
-		fields[4] = itoaOrEmpty(seed.GBSize)
-		fields[5] = formatInt64(seed.Documents)
-		fields[6] = formatFloatTrim(seed.ReadRPS)
-		fields[7] = formatFloatTrim(seed.WriteRPS)
-		fields[8] = formatFloatTrim(seed.RAMGiBPerDataNode)
-		fields[9] = formatFloatTrim(seed.DiskGiBPerDataNode)
+		fields = seed.Fields()
 	} else if fromSnapshot {
 		st, ok := calculatorsession.ReadState()
 		if !ok {
@@ -88,19 +74,6 @@ func NewCalculatorModel(seed *calculator.Inputs, fromSnapshot bool, header *Calc
 	}
 
 	return &CalculatorModel{fields: fields, focus: focus, scroll: scroll, width: 80, height: 24, header: header}
-}
-
-func itoaOrEmpty(v int) string {
-	return strconv.Itoa(v)
-}
-
-func formatInt64(v int64) string {
-	return strconv.FormatInt(v, 10)
-}
-
-func formatFloatTrim(v float64) string {
-	s := strconv.FormatFloat(v, 'f', -1, 64)
-	return s
 }
 
 func (m *CalculatorModel) Init() tea.Cmd {
@@ -125,16 +98,7 @@ func (m *CalculatorModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		fullLineCount := m.lineCount()
 		switch key {
 		case "ctrl+s":
-			err := calculatorsession.Write(&calculatorsession.State{
-				Fields: append([]string(nil), m.fields...),
-				Focus:  m.focus,
-				Scroll: m.scroll,
-			})
-			if err != nil {
-				m.saveHint = "Save failed: " + err.Error()
-			} else {
-				m.saveHint = constants.CalculatorMsgSaved
-			}
+			m.saveSnapshot()
 			return m, nil
 		case "ctrl+c", "q", "esc":
 			return m, tea.Quit
@@ -150,26 +114,33 @@ func (m *CalculatorModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "end":
 			m.scroll = m.maxScroll(fullLineCount)
 			return m, nil
-		case "tab":
-			m.focus = (m.focus + 1) % len(m.fields)
+		case "tab", "down", "j", "shift+tab", "up", "k":
+			step := 1
+			if msg.String() == "shift+tab" || msg.String() == "up" || msg.String() == "k" {
+				step = -1
+			}
+			m.focus = (m.focus + step + len(m.fields)) % len(m.fields)
+			const headerLines = 3
+			line := m.focus + headerLines
+			m.scroll = max(min(m.scroll, line), line-m.viewportLines()+1)
+			if m.focus == 0 {
+				m.scroll = 0
+			}
 			return m, nil
-		case "shift+tab":
-			m.focus = (m.focus - 1 + len(m.fields)) % len(m.fields)
-			return m, nil
-		case "up", "k":
-			m.focus = (m.focus - 1 + len(m.fields)) % len(m.fields)
-			return m, nil
-		case "down", "j":
-			m.focus = (m.focus + 1) % len(m.fields)
+		case "left", "right":
+			m.changeChoice(key)
 			return m, nil
 		case "backspace":
+			if m.focus == calculator.QuantizationField || m.focus == calculator.IncludesVectorsField {
+				return m, nil
+			}
 			if len(m.fields[m.focus]) > 0 {
 				m.fields[m.focus] = m.fields[m.focus][:len(m.fields[m.focus])-1]
 			}
 			m.clampScroll(m.lineCount())
 			return m, nil
 		default:
-			if len(msg.Runes) == 0 {
+			if m.focus == calculator.QuantizationField || m.focus == calculator.IncludesVectorsField || len(msg.Runes) == 0 {
 				return m, nil
 			}
 			for _, r := range msg.Runes {
@@ -262,7 +233,7 @@ func renderCalculatorStatusBadge(status string) string {
 }
 
 func (m *CalculatorModel) renderFullContent() string {
-	in, parseErr := parseCalculatorFields(m.fields)
+	in, parseErr := calculator.ParseFields(m.fields)
 	var b strings.Builder
 	title := lipgloss.NewStyle().Bold(true).Render("Cluster Scale Calculator")
 	if m.header != nil && m.header.HostAlias != "" {
@@ -291,7 +262,19 @@ func (m *CalculatorModel) renderFullContent() string {
 	for i := range m.fields {
 		name := calcFieldNames[i]
 		padding := strings.Repeat(" ", maxName-len(name))
-		line := fmt.Sprintf("%s:%s %s", name, padding, m.fields[i])
+		value := m.fields[i]
+		if i == calculator.QuantizationField {
+			bits, _ := strconv.Atoi(value)
+			value = calculator.Quantization[bits]
+		}
+		if i == calculator.IncludesVectorsField {
+			if value == "1" {
+				value = "yes"
+			} else {
+				value = "no"
+			}
+		}
+		line := fmt.Sprintf("%s:%s %s", name, padding, value)
 		if i == m.focus {
 			b.WriteString(focusStyle.Render("› "+line) + "\n")
 		} else {
@@ -300,8 +283,13 @@ func (m *CalculatorModel) renderFullContent() string {
 	}
 
 	b.WriteString("\n")
+	if m.header != nil && m.header.Index != nil {
+		b.WriteString(ui.FormatIndexSizing(m.header.Index))
+		b.WriteString("\nEditable projection · selected field\n")
+	}
 	if parseErr != "" {
 		b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("196")).Render(parseErr) + "\n\n")
+		return b.String()
 	}
 
 	res := calculator.Compute(in)
@@ -367,72 +355,6 @@ func (m *CalculatorModel) View() string {
 	return body + "\n" + status
 }
 
-func parseCalculatorFields(s []string) (calculator.Inputs, string) {
-	var in calculator.Inputs
-	var err error
-
-	parseInt := func(i int) (int, error) {
-		v := strings.TrimSpace(s[i])
-		if v == "" {
-			return 0, nil
-		}
-		return strconv.Atoi(v)
-	}
-	parseI64 := func(i int) (int64, error) {
-		v := strings.TrimSpace(s[i])
-		if v == "" {
-			return 0, nil
-		}
-		return strconv.ParseInt(v, 10, 64)
-	}
-	parseF := func(i int) (float64, error) {
-		v := strings.TrimSpace(s[i])
-		if v == "" {
-			return 0, nil
-		}
-		return strconv.ParseFloat(v, 64)
-	}
-
-	if in.DataNodes, err = parseInt(0); err != nil {
-		return in, "invalid data nodes"
-	}
-	if in.DedicatedMasters, err = parseInt(1); err != nil {
-		return in, "invalid dedicated masters"
-	}
-	if in.Shards, err = parseInt(2); err != nil {
-		return in, "invalid primary shards"
-	}
-	if in.ReplicasPerShard, err = parseInt(3); err != nil {
-		return in, "invalid replicas per shard"
-	}
-	if in.GBSize, err = parseInt(4); err != nil {
-		return in, "invalid GiB size"
-	}
-	if in.Documents, err = parseI64(5); err != nil {
-		return in, "invalid documents"
-	}
-	if in.ReadRPS, err = parseF(6); err != nil {
-		return in, "invalid read rps"
-	}
-	if in.WriteRPS, err = parseF(7); err != nil {
-		return in, "invalid write rps"
-	}
-	if in.RAMGiBPerDataNode, err = parseF(8); err != nil {
-		return in, "invalid RAM per data node"
-	}
-	if in.DiskGiBPerDataNode, err = parseF(9); err != nil {
-		return in, "invalid disk per data node"
-	}
-
-	if in.RAMGiBPerDataNode < 1 {
-		in.RAMGiBPerDataNode = 1
-	}
-	if in.DiskGiBPerDataNode < 1 {
-		in.DiskGiBPerDataNode = 1
-	}
-	return in, ""
-}
-
 func renderCalculatorSummary(res calculator.Result, in calculator.Inputs) string {
 	tbl := components.NewTable()
 	h := lipgloss.NewStyle().Bold(true).MarginBottom(1)
@@ -452,14 +374,14 @@ func renderCalculatorSummary(res calculator.Result, in calculator.Inputs) string
 	}
 
 	summaryHeaders := []string{"Metric", "Value"}
-	summaryRows := [][]string{
+	summaryRows := append([][]string{
 		{"Est. total stored (primaries + replicas)", util.FormatBytes(res.ClusterBytes)},
 		{"Avg primary shard size", fmt.Sprintf("%.2f GiB", res.GBPerPrimaryShard)},
 		{"Read load per piece (shard or replica)", fmt.Sprintf("%.2f rps", res.ReadPerPiece)},
 		{"Write load per primary shard", fmt.Sprintf("%.2f rps", res.WritePerShard)},
 		{"Shard size guidance", warnCell},
 		{"Allocation viable", allocation},
-	}
+	}, ui.KNNRows(in, res)...)
 	out.WriteString(tbl.Render(summaryHeaders, summaryRows))
 
 	out.WriteString("\n")
@@ -477,6 +399,7 @@ func renderHealthLines(in calculator.Inputs, res calculator.Result) string {
 	var lines []string
 
 	switch res.SizeWarning {
+	case calculator.SizeWarningNone:
 	case calculator.SizeWarningHighDanger:
 		lines = append(lines, errSt.Render("Error: average primary shard size > 50 GiB — oversize-shard risk vs Elasticsearch guidance."))
 	case calculator.SizeWarningLowDanger:
@@ -532,18 +455,18 @@ func renderRAMBreakdown(in calculator.Inputs, res calculator.Result) string {
 	b.WriteString("\n")
 	b.WriteString(hd.Render(fmt.Sprintf("RAM breakdown (cluster · %d data nodes · %.1f GiB RAM per node)",
 		len(views), v.RAMGiB)) + "\n")
-	b.WriteString(subtle.Render("JVM heap cap = min(50% RAM, 31 GiB); remainder = OS page cache budget (same assumption for every data node)") + "\n")
+	b.WriteString(subtle.Render("Page cache budget subtracts the heap (50% RAM, capped at 31 GiB) and kNN reserve.") + "\n")
 
 	if v.RAMGiB > 0 {
 		jvmBars := int(math.Round(v.HeapCapGiB / v.RAMGiB * float64(barW)))
 		if jvmBars > barW {
 			jvmBars = barW
 		}
-		osBars := barW - jvmBars
-		b.WriteString(fmt.Sprintf("  %-22s %s  %6.1f GiB\n",
-			"JVM heap", jvmOrange.Render(strings.Repeat("█", jvmBars)), v.HeapCapGiB))
-		b.WriteString(fmt.Sprintf("  %-22s %s  %6.1f GiB\n",
-			"OS page cache", osTeal.Render(strings.Repeat("█", osBars)), v.OSPageCacheGiB))
+		osBars := int(math.Round(v.OSPageCacheGiB / v.RAMGiB * float64(barW)))
+		fmt.Fprintf(&b, "  %-22s %s  %6.1f GiB\n",
+			"JVM heap", jvmOrange.Render(strings.Repeat("█", jvmBars)), v.HeapCapGiB)
+		fmt.Fprintf(&b, "  %-22s %s  %6.1f GiB\n",
+			"OS page cache", osTeal.Render(strings.Repeat("█", osBars)), v.OSPageCacheGiB)
 	}
 
 	b.WriteString(lipgloss.NewStyle().Bold(true).MarginTop(1).Render("JVM heap detail") + "\n")
@@ -556,8 +479,8 @@ func renderRAMBreakdown(in calculator.Inputs, res calculator.Result) string {
 		if n > barW {
 			n = barW
 		}
-		b.WriteString(fmt.Sprintf("  %-22s %s  %6.1f GiB\n",
-			label, detailOrange.Render(strings.Repeat("█", n)), g))
+		fmt.Fprintf(&b, "  %-22s %s  %6.1f GiB\n",
+			label, detailOrange.Render(strings.Repeat("█", n)), g)
 	}
 	heapRow("Field data cache", v.FieldDataGiB)
 	heapRow("Query buffer", v.QueryBufferGiB)
@@ -572,6 +495,8 @@ func renderRAMBreakdown(in calculator.Inputs, res calculator.Result) string {
 
 func describeSizeWarning(sw calculator.SizeWarning) string {
 	switch sw {
+	case calculator.SizeWarningNone:
+		return ""
 	case calculator.SizeWarningHighDanger:
 		return ">50 GiB / primary — very large shard"
 	case calculator.SizeWarningLowDanger:
@@ -619,7 +544,7 @@ func renderNodeSummaries(in calculator.Inputs, res calculator.Result) string {
 	}
 	b.WriteString(tbl.Render(headers, rows))
 	b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("241")).Render(
-		"*Cache fit: OS page-cache budget (RAM − JVM heap cap) vs indexed data on node (model).") + "\n")
+		"*Cache fit uses RAM after heap and reserve compared with data on the node.") + "\n")
 	return b.String()
 }
 
@@ -632,4 +557,35 @@ func RunCalculatorTUI(seed *calculator.Inputs, fromSnapshot bool, header *Calcul
 	p := tea.NewProgram(NewCalculatorModel(seed, fromSnapshot, header), tea.WithAltScreen())
 	_, err := p.Run()
 	return err
+}
+
+func (m *CalculatorModel) saveSnapshot() {
+	if _, msg := calculator.ParseFields(m.fields); msg != "" {
+		m.saveHint = "Save failed: " + msg
+		return
+	}
+	err := calculatorsession.Write(&calculatorsession.State{
+		Fields: append([]string(nil), m.fields...),
+		Focus:  m.focus,
+		Scroll: m.scroll,
+	})
+	if err != nil {
+		m.saveHint = "Save failed: " + err.Error()
+	} else {
+		m.saveHint = constants.CalculatorMsgSaved
+	}
+}
+
+func (m *CalculatorModel) changeChoice(key string) {
+	choices := []string{strconv.Itoa(calculator.FloatBits), strconv.Itoa(calculator.Int8Bits), strconv.Itoa(calculator.Int4Bits), strconv.Itoa(calculator.BBQBits)}
+	if m.focus == calculator.IncludesVectorsField {
+		choices = []string{"0", "1"}
+	} else if m.focus != calculator.QuantizationField {
+		return
+	}
+	step := 1
+	if key == "left" {
+		step = -1
+	}
+	m.fields[m.focus] = choices[(slices.Index(choices, m.fields[m.focus])+step+len(choices))%len(choices)]
 }

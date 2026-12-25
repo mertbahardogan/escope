@@ -2,10 +2,11 @@ package ui
 
 import (
 	"fmt"
-	"github.com/mertbahardogan/escope/internal/interfaces"
-	"github.com/mertbahardogan/escope/internal/models"
 	"sort"
 	"strings"
+
+	"github.com/mertbahardogan/escope/internal/interfaces"
+	"github.com/mertbahardogan/escope/internal/models"
 )
 
 type GCFormatter struct{}
@@ -26,16 +27,17 @@ func (f *GCFormatter) FormatGCTable(gcInfos []models.GCInfo) string {
 	var totalNodes int
 	var highUsage, mediumUsage, lowUsage int
 
-	headers := []string{"Heap Usage %", "Memory Pressure", "Name"}
+	headers := []string{"Heap Usage %", "Heap Pressure", "Name"}
 	rows := make([][]string, 0, len(gcInfos))
 
 	for _, gc := range gcInfos {
 		totalNodes++
-		if gc.TotalHeap.Percent >= 80 {
+		switch {
+		case gc.TotalHeap.Percent >= 80:
 			highUsage++
-		} else if gc.TotalHeap.Percent >= 60 {
+		case gc.TotalHeap.Percent >= 60:
 			mediumUsage++
-		} else {
+		default:
 			lowUsage++
 		}
 
@@ -53,10 +55,10 @@ func (f *GCFormatter) FormatGCTable(gcInfos []models.GCInfo) string {
 	var output strings.Builder
 	output.WriteString(formatter.FormatTable(headers, rows))
 
-	output.WriteString(fmt.Sprintf("Total Nodes: %d\n", totalNodes))
-	output.WriteString(fmt.Sprintf("High Usage (≥80%%): %d (%.1f%%)\n", highUsage, float64(highUsage)/float64(totalNodes)*100))
-	output.WriteString(fmt.Sprintf("Medium Usage (60-79%%): %d (%.1f%%)\n", mediumUsage, float64(mediumUsage)/float64(totalNodes)*100))
-	output.WriteString(fmt.Sprintf("Low Usage (<60%%): %d (%.1f%%)\n", lowUsage, float64(lowUsage)/float64(totalNodes)*100))
+	fmt.Fprintf(&output, "Total Nodes: %d\n", totalNodes)
+	fmt.Fprintf(&output, "High Usage (≥80%%): %d (%.1f%%)\n", highUsage, float64(highUsage)/float64(totalNodes)*100)
+	fmt.Fprintf(&output, "Medium Usage (60-79%%): %d (%.1f%%)\n", mediumUsage, float64(mediumUsage)/float64(totalNodes)*100)
+	fmt.Fprintf(&output, "Low Usage (<60%%): %d (%.1f%%)\n", lowUsage, float64(lowUsage)/float64(totalNodes)*100)
 
 	output.WriteString("\nUse '--name=<node_name>' for detailed information about a specific node.\n")
 
@@ -75,12 +77,12 @@ func (f *GCFormatter) FormatGCDetails(gcInfo models.GCInfo) string {
 	output.WriteString("GC Statistics:\n")
 	output.WriteString("  Young GC:       " + formatGCMetrics(gcInfo.YoungGC) + "\n")
 	output.WriteString("  Old GC:         " + formatGCMetrics(gcInfo.OldGC) + "\n")
-	output.WriteString("  Full GC:        " + formatGCMetrics(gcInfo.FullGC) + "\n\n")
+	output.WriteString("  G1 concurrent:  " + formatGCMetrics(gcInfo.FullGC) + "\n\n")
 
 	output.WriteString("Performance:\n")
 	output.WriteString("  GC Frequency:   " + gcInfo.Performance.FrequencyStr + "\n")
 	output.WriteString("  GC Throughput:  " + gcInfo.Performance.ThroughputStr + "\n")
-	output.WriteString("  Memory Pressure: " + gcInfo.Performance.MemoryPressure + "\n")
+	output.WriteString("  Heap Pressure:  " + gcInfo.Performance.MemoryPressure + "\n")
 
 	return output.String()
 }

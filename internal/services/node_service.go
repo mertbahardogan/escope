@@ -65,12 +65,13 @@ func (s *nodeService) GetNodesInfo(ctx context.Context) ([]models.NodeInfo, erro
 				}
 
 				nodeInfo := models.NodeInfo{
+					ID:          nodeID,
 					Name:        name,
 					IP:          ip,
 					Roles:       roles,
-					CPUPercent:  constants.ZeroPercentString,
-					MemPercent:  constants.ZeroPercentString,
-					HeapPercent: constants.ZeroPercentString,
+					CPUPercent:  constants.DashString,
+					MemPercent:  constants.DashString,
+					HeapPercent: constants.DashString,
 					DiskAvail:   constants.DashString,
 					DiskTotal:   constants.DashString,
 					Documents:   0,
@@ -78,64 +79,14 @@ func (s *nodeService) GetNodesInfo(ctx context.Context) ([]models.NodeInfo, erro
 					HeapMax:     constants.DashString,
 				}
 
-				if stats != nil {
-					if jvm, ok := stats[constants.JVMField].(map[string]interface{}); ok {
-						if mem, ok := jvm[constants.MemField].(map[string]interface{}); ok {
-							if heapUsed, ok := mem[constants.HeapUsedInBytesField].(float64); ok {
-								nodeInfo.HeapUsed = models.FormatBytes(int64(heapUsed))
-							}
-							if heapMax, ok := mem[constants.HeapMaxInBytesField].(float64); ok {
-								nodeInfo.HeapMax = models.FormatBytes(int64(heapMax))
-							}
-
-							if heapPercent, ok := mem[constants.HeapUsedPercentField].(float64); ok {
-								nodeInfo.HeapPercent = fmt.Sprintf(constants.PercentFormat, heapPercent)
-							}
-						}
-					}
-
-					if fs, ok := stats[constants.FSField].(map[string]interface{}); ok {
-						if total, ok := fs[constants.TotalField].(map[string]interface{}); ok {
-							if totalBytes, ok := total[constants.TotalInBytesField].(float64); ok {
-								nodeInfo.DiskTotal = models.FormatBytes(int64(totalBytes))
-							}
-							if availBytes, ok := total[constants.AvailableInBytesField].(float64); ok {
-								nodeInfo.DiskAvail = models.FormatBytes(int64(availBytes))
-
-								// Calculate disk usage percentage
-								if totalBytes, ok := total[constants.TotalInBytesField].(float64); ok {
-									usedBytes := int64(totalBytes - availBytes)
-									diskPercent := util.CalculatePercentage(usedBytes, int64(totalBytes))
-									nodeInfo.DiskPercent = fmt.Sprintf(constants.PercentFormat, diskPercent)
-								}
-							}
-						}
-					}
-
-					if process, ok := stats[constants.ProcessField].(map[string]interface{}); ok {
-						if cpu, ok := process[constants.CPUField].(map[string]interface{}); ok {
-							if percent, ok := cpu[constants.PercentField].(float64); ok {
-								nodeInfo.CPUPercent = fmt.Sprintf(constants.PercentFormat, percent)
-							}
-						}
-					}
-
-					if os, ok := stats[constants.OSField].(map[string]interface{}); ok {
-						if mem, ok := os[constants.MemField].(map[string]interface{}); ok {
-							if usedPercent, ok := mem[constants.UsedPercentField].(float64); ok {
-								nodeInfo.MemPercent = fmt.Sprintf(constants.PercentFormat, usedPercent)
-							}
-						}
-					}
-
-					if indices, ok := stats[constants.IndicesField].(map[string]interface{}); ok {
-						if docs, ok := indices[constants.DocsField].(map[string]interface{}); ok {
-							if count, ok := docs[constants.CountField].(float64); ok {
-								nodeInfo.Documents = int64(count)
-							}
-						}
-					}
+				if system, ok := node[constants.OSField].(map[string]interface{}); ok {
+					available, _ := system[constants.AvailableProcessorsField].(float64)
+					allocated, _ := system[constants.AllocatedProcessorsField].(float64)
+					nodeInfo.AvailableProcessors = int(available)
+					nodeInfo.AllocatedProcessors = int(allocated)
 				}
+
+				readNodeStats(&nodeInfo, stats)
 
 				infos = append(infos, nodeInfo)
 			}
@@ -161,8 +112,6 @@ func (s *nodeService) GetNodeStats(ctx context.Context) ([]models.NodeStat, erro
 		Indices       map[string]bool
 	})
 
-	processedCount := 0
-
 	if shards, ok := shardsData[constants.EmptyString].([]map[string]interface{}); ok {
 		for _, shard := range shards {
 			index, _ := shard[constants.IndexField].(string)
@@ -174,8 +123,6 @@ func (s *nodeService) GetNodeStats(ctx context.Context) ([]models.NodeStat, erro
 			if state != constants.ShardStateStarted || nodeIP == constants.DashString {
 				continue
 			}
-
-			processedCount++
 
 			if _, exists := nodeStats[nodeIP]; !exists {
 				nodeStats[nodeIP] = struct {
@@ -273,24 +220,21 @@ func (s *nodeService) GetNodeBreakdown(ctx context.Context) (*models.NodeBreakdo
 
 	for _, node := range nodesInfo {
 		hasDataRole := false
-		hasMasterRole := false
-		hasIngestRole := false
-
 		for _, role := range node.Roles {
-			switch role {
-			case constants.NodeRoleData:
+			if models.IsDataRole(role) {
 				hasDataRole = true
-				breakdown.DataNodes++
+			}
+			switch role {
 			case constants.NodeRoleMaster:
-				hasMasterRole = true
 				breakdown.MasterNodes++
 			case constants.NodeRoleIngest:
-				hasIngestRole = true
 				breakdown.IngestNodes++
 			}
 		}
-
-		if !hasDataRole && !hasMasterRole && !hasIngestRole {
+		if hasDataRole {
+			breakdown.DataNodes++
+		}
+		if len(node.Roles) == 0 {
 			breakdown.CoordinatingNodes++
 		}
 	}
@@ -364,4 +308,65 @@ func (s *nodeService) GetNodeHealth(ctx context.Context) ([]models.NodeHealth, e
 	}
 
 	return healthList, nil
+}
+
+func readNodeStats(nodeInfo *models.NodeInfo, stats map[string]any) {
+	if stats != nil {
+		if jvm, ok := stats[constants.JVMField].(map[string]interface{}); ok {
+			if mem, ok := jvm[constants.MemField].(map[string]interface{}); ok {
+				if heapUsed, ok := mem[constants.HeapUsedInBytesField].(float64); ok {
+					nodeInfo.HeapUsed = models.FormatBytes(int64(heapUsed))
+				}
+				if heapMax, ok := mem[constants.HeapMaxInBytesField].(float64); ok {
+					nodeInfo.HeapMax = models.FormatBytes(int64(heapMax))
+				}
+
+				if heapPercent, ok := mem[constants.HeapUsedPercentField].(float64); ok {
+					nodeInfo.HeapPercent = fmt.Sprintf(constants.PercentFormat, heapPercent)
+				}
+			}
+		}
+
+		if fs, ok := stats[constants.FSField].(map[string]interface{}); ok {
+			if total, ok := fs[constants.TotalField].(map[string]interface{}); ok {
+				if totalBytes, ok := total[constants.TotalInBytesField].(float64); ok {
+					nodeInfo.DiskTotal = models.FormatBytes(int64(totalBytes))
+				}
+				if availBytes, ok := total[constants.AvailableInBytesField].(float64); ok {
+					nodeInfo.DiskAvail = models.FormatBytes(int64(availBytes))
+
+					// Calculate disk usage percentage
+					if totalBytes, ok := total[constants.TotalInBytesField].(float64); ok {
+						usedBytes := int64(totalBytes - availBytes)
+						diskPercent := util.CalculatePercentage(usedBytes, int64(totalBytes))
+						nodeInfo.DiskPercent = fmt.Sprintf(constants.PercentFormat, diskPercent)
+					}
+				}
+			}
+		}
+
+		if process, ok := stats[constants.ProcessField].(map[string]interface{}); ok {
+			if cpu, ok := process[constants.CPUField].(map[string]interface{}); ok {
+				if percent, ok := cpu[constants.PercentField].(float64); ok {
+					nodeInfo.CPUPercent = fmt.Sprintf(constants.PercentFormat, percent)
+				}
+			}
+		}
+
+		if os, ok := stats[constants.OSField].(map[string]interface{}); ok {
+			if mem, ok := os[constants.MemField].(map[string]interface{}); ok {
+				if usedPercent, ok := mem[constants.UsedPercentField].(float64); ok {
+					nodeInfo.MemPercent = fmt.Sprintf(constants.PercentFormat, usedPercent)
+				}
+			}
+		}
+
+		if indices, ok := stats[constants.IndicesField].(map[string]interface{}); ok {
+			if docs, ok := indices[constants.DocsField].(map[string]interface{}); ok {
+				if count, ok := docs[constants.CountField].(float64); ok {
+					nodeInfo.Documents = int64(count)
+				}
+			}
+		}
+	}
 }

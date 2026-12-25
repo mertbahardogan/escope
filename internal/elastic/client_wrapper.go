@@ -5,10 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"strings"
 
 	"github.com/elastic/go-elasticsearch/v8"
+	"github.com/elastic/go-elasticsearch/v8/esapi"
 	"github.com/mertbahardogan/escope/internal/constants"
 	"github.com/mertbahardogan/escope/internal/interfaces"
 	"github.com/mertbahardogan/escope/internal/util"
@@ -23,20 +23,19 @@ func NewClientWrapper(client *elasticsearch.Client) interfaces.ElasticClient {
 }
 
 // decodeJSONResponse reads and decodes JSON from body, closing it when done.
-func decodeJSONResponse(body io.ReadCloser, v interface{}) error {
-	defer body.Close()
-	return json.NewDecoder(body).Decode(v)
-}
-
-// checkElasticsearchError extracts error from ES response if present.
-func checkElasticsearchError(result map[string]interface{}) error {
-	if errorData, ok := result["error"].(map[string]interface{}); ok {
-		if reason, ok := errorData["reason"].(string); ok {
-			return fmt.Errorf("%s", reason)
+func decodeJSONResponse(res *esapi.Response, v any) error {
+	defer res.Body.Close()
+	decoder := json.NewDecoder(res.Body)
+	if res.IsError() {
+		var failure struct {
+			Error struct{ Reason string }
 		}
-		return fmt.Errorf("elasticsearch error")
+		if decoder.Decode(&failure) == nil && failure.Error.Reason != "" {
+			return fmt.Errorf("request to Elasticsearch returned %s: %s", res.Status(), failure.Error.Reason)
+		}
+		return fmt.Errorf("request to Elasticsearch returned %s", res.Status())
 	}
-	return nil
+	return decoder.Decode(v)
 }
 
 func (cw *ClientWrapper) GetClusterHealth(ctx context.Context) (map[string]interface{}, error) {
@@ -45,7 +44,7 @@ func (cw *ClientWrapper) GetClusterHealth(ctx context.Context) (map[string]inter
 		return nil, err
 	}
 	var result map[string]interface{}
-	if err := decodeJSONResponse(res.Body, &result); err != nil {
+	if err := decodeJSONResponse(res, &result); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -57,7 +56,7 @@ func (cw *ClientWrapper) GetClusterStats(ctx context.Context) (map[string]interf
 		return nil, err
 	}
 	var result map[string]interface{}
-	if err := decodeJSONResponse(res.Body, &result); err != nil {
+	if err := decodeJSONResponse(res, &result); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -73,7 +72,7 @@ func (cw *ClientWrapper) GetNodesInfo(ctx context.Context) (map[string]interface
 		return nil, err
 	}
 	var result map[string]interface{}
-	if err := decodeJSONResponse(res.Body, &result); err != nil {
+	if err := decodeJSONResponse(res, &result); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -85,7 +84,7 @@ func (cw *ClientWrapper) GetNodesStats(ctx context.Context) (map[string]interfac
 		return nil, err
 	}
 	var result map[string]interface{}
-	if err := decodeJSONResponse(res.Body, &result); err != nil {
+	if err := decodeJSONResponse(res, &result); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -100,7 +99,7 @@ func (cw *ClientWrapper) fetchIndexAliases(ctx context.Context) (map[string]stri
 		return nil, err
 	}
 	var aliases []map[string]interface{}
-	if err := decodeJSONResponse(res.Body, &aliases); err != nil {
+	if err := decodeJSONResponse(res, &aliases); err != nil {
 		return nil, err
 	}
 	indexAliases := make(map[string]string)
@@ -150,7 +149,7 @@ func (cw *ClientWrapper) GetIndices(ctx context.Context) (map[string]interface{}
 		return nil, err
 	}
 	var indices []map[string]interface{}
-	if err := decodeJSONResponse(res.Body, &indices); err != nil {
+	if err := decodeJSONResponse(res, &indices); err != nil {
 		return nil, err
 	}
 	indexAliases, err := cw.fetchIndexAliases(ctx)
@@ -187,7 +186,7 @@ func (cw *ClientWrapper) GetIndexStats(ctx context.Context, indexName string) (m
 		return nil, err
 	}
 	var result map[string]interface{}
-	if err := decodeJSONResponse(res.Body, &result); err != nil {
+	if err := decodeJSONResponse(res, &result); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -203,7 +202,7 @@ func (cw *ClientWrapper) GetShards(ctx context.Context) (map[string]interface{},
 		return nil, err
 	}
 	var shards []map[string]interface{}
-	if err := decodeJSONResponse(res.Body, &shards); err != nil {
+	if err := decodeJSONResponse(res, &shards); err != nil {
 		return nil, err
 	}
 	return map[string]interface{}{"": processShards(shards)}, nil
@@ -215,7 +214,7 @@ func (cw *ClientWrapper) GetLuceneStats(ctx context.Context) (map[string]interfa
 		return nil, err
 	}
 	var result map[string]interface{}
-	if err := decodeJSONResponse(res.Body, &result); err != nil {
+	if err := decodeJSONResponse(res, &result); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -231,7 +230,7 @@ func (cw *ClientWrapper) GetSegments(ctx context.Context) (map[string]interface{
 		return nil, err
 	}
 	var segments []map[string]interface{}
-	if err := decodeJSONResponse(res.Body, &segments); err != nil {
+	if err := decodeJSONResponse(res, &segments); err != nil {
 		return nil, err
 	}
 	processed := make([]map[string]interface{}, 0, len(segments))
@@ -250,6 +249,9 @@ func (cw *ClientWrapper) Ping(ctx context.Context) error {
 		return err
 	}
 	defer res.Body.Close()
+	if res.IsError() {
+		return fmt.Errorf("request to Elasticsearch returned %s", res.Status())
+	}
 	return nil
 }
 
@@ -258,7 +260,11 @@ func (cw *ClientWrapper) GetClient() *elasticsearch.Client {
 }
 
 func (cw *ClientWrapper) GetTermvectors(ctx context.Context, indexName, documentID string, fields []string) (map[string]interface{}, error) {
-	bodyBytes, err := json.Marshal(map[string]interface{}{"fields": fields})
+	body := make(map[string]any)
+	if len(fields) > 0 {
+		body[constants.TermVectorFields] = fields
+	}
+	bodyBytes, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
@@ -272,10 +278,7 @@ func (cw *ClientWrapper) GetTermvectors(ctx context.Context, indexName, document
 		return nil, err
 	}
 	var result map[string]interface{}
-	if err := decodeJSONResponse(res.Body, &result); err != nil {
-		return nil, err
-	}
-	if err := checkElasticsearchError(result); err != nil {
+	if err := decodeJSONResponse(res, &result); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -333,29 +336,44 @@ func (cw *ClientWrapper) GetShardsWithSort(ctx context.Context, sortBy, sortOrde
 	return processShards(shards), nil
 }
 
-func (cw *ClientWrapper) GetAnalyze(ctx context.Context, analyzerName, text string, analyzeType string) (map[string]interface{}, error) {
-	var requestBody map[string]interface{}
-	switch analyzeType {
-	case "analyzer":
-		requestBody = map[string]interface{}{"analyzer": analyzerName, "text": text}
-	case "tokenizer":
-		requestBody = map[string]interface{}{"tokenizer": analyzerName, "text": text}
-	default:
-		requestBody = map[string]interface{}{"text": text}
+func (cw *ClientWrapper) GetDiskUsage(ctx context.Context, index string) (map[string]json.RawMessage, error) {
+	api := cw.client.Indices.DiskUsage
+	res, err := api(index, api.WithContext(ctx), api.WithRunExpensiveTasks(true))
+	if err != nil {
+		return nil, err
 	}
+	var result map[string]json.RawMessage
+	if err := decodeJSONResponse(res, &result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (cw *ClientWrapper) GetAnalyze(ctx context.Context, index, analyzerName, text, analyzeType string) (map[string]interface{}, error) {
+	switch analyzeType {
+	case constants.AnalyzerField, constants.TokenizerField:
+	case constants.AnalyzeField, constants.NormalizerField:
+		if index == "" {
+			return nil, fmt.Errorf("an index is required for %s analysis", analyzeType)
+		}
+	default:
+		return nil, fmt.Errorf("unknown analysis type %q", analyzeType)
+	}
+	requestBody := map[string]string{analyzeType: analyzerName, constants.AnalyzeTextField: text}
 	bodyBytes, err := json.Marshal(requestBody)
 	if err != nil {
 		return nil, err
 	}
 	res, err := cw.client.Indices.Analyze(
-		cw.client.Indices.Analyze.WithBody(strings.NewReader(string(bodyBytes))),
+		cw.client.Indices.Analyze.WithIndex(index),
+		cw.client.Indices.Analyze.WithBody(bytes.NewReader(bodyBytes)),
 		cw.client.Indices.Analyze.WithContext(ctx),
 	)
 	if err != nil {
 		return nil, err
 	}
 	var result map[string]interface{}
-	if err := decodeJSONResponse(res.Body, &result); err != nil {
+	if err := decodeJSONResponse(res, &result); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -378,10 +396,7 @@ func (cw *ClientWrapper) GetIndexMapping(ctx context.Context, indexName string) 
 		return nil, err
 	}
 	var result map[string]interface{}
-	if err := decodeJSONResponse(res.Body, &result); err != nil {
-		return nil, err
-	}
-	if err := checkElasticsearchError(result); err != nil {
+	if err := decodeJSONResponse(res, &result); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -396,10 +411,7 @@ func (cw *ClientWrapper) GetIndexSettings(ctx context.Context, indexName string)
 		return nil, err
 	}
 	var result map[string]interface{}
-	if err := decodeJSONResponse(res.Body, &result); err != nil {
-		return nil, err
-	}
-	if err := checkElasticsearchError(result); err != nil {
+	if err := decodeJSONResponse(res, &result); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -415,14 +427,8 @@ func (cw *ClientWrapper) CountWithBody(ctx context.Context, indexName string, bo
 		return 0, err
 	}
 	var result map[string]interface{}
-	if err := decodeJSONResponse(res.Body, &result); err != nil {
+	if err := decodeJSONResponse(res, &result); err != nil {
 		return 0, err
-	}
-	if res.IsError() {
-		if err := checkElasticsearchError(result); err != nil {
-			return 0, err
-		}
-		return 0, fmt.Errorf("count request failed: %s", res.Status())
 	}
 	if count, ok := result["count"].(float64); ok {
 		return int64(count), nil
@@ -440,14 +446,8 @@ func (cw *ClientWrapper) SearchWithBody(ctx context.Context, indexName string, b
 		return nil, err
 	}
 	var result map[string]interface{}
-	if err := decodeJSONResponse(res.Body, &result); err != nil {
+	if err := decodeJSONResponse(res, &result); err != nil {
 		return nil, err
-	}
-	if res.IsError() {
-		if err := checkElasticsearchError(result); err != nil {
-			return nil, err
-		}
-		return nil, fmt.Errorf("search request failed: %s", res.Status())
 	}
 	return result, nil
 }
@@ -463,7 +463,7 @@ func (cw *ClientWrapper) makeIndicesRequest(ctx context.Context, sortParam strin
 		return nil, err
 	}
 	var data []map[string]interface{}
-	if err := decodeJSONResponse(res.Body, &data); err != nil {
+	if err := decodeJSONResponse(res, &data); err != nil {
 		return nil, err
 	}
 	return data, nil
@@ -480,7 +480,7 @@ func (cw *ClientWrapper) makeShardsRequest(ctx context.Context, sortParam string
 		return nil, err
 	}
 	var data []map[string]interface{}
-	if err := decodeJSONResponse(res.Body, &data); err != nil {
+	if err := decodeJSONResponse(res, &data); err != nil {
 		return nil, err
 	}
 	return data, nil

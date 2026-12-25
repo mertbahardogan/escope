@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+
 	"github.com/mertbahardogan/escope/internal/constants"
 )
 

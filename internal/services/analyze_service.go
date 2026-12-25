@@ -3,12 +3,14 @@ package services
 import (
 	"context"
 	"fmt"
+
+	"github.com/mertbahardogan/escope/internal/constants"
 	"github.com/mertbahardogan/escope/internal/interfaces"
 	"github.com/mertbahardogan/escope/internal/models"
 )
 
 type AnalyzeService interface {
-	AnalyzeText(ctx context.Context, analyzerName, text string, analyzeType string) (models.AnalyzeResult, error)
+	AnalyzeText(ctx context.Context, index, analyzerName, text, analyzeType string) (models.AnalyzeResult, error)
 }
 
 type analyzeService struct {
@@ -21,8 +23,39 @@ func NewAnalyzeService(client interfaces.ElasticClient) AnalyzeService {
 	}
 }
 
-func (a *analyzeService) AnalyzeText(ctx context.Context, analyzerName, text string, analyzeType string) (models.AnalyzeResult, error) {
-	result, err := a.client.GetAnalyze(ctx, analyzerName, text, analyzeType)
+func (a *analyzeService) AnalyzeText(ctx context.Context, index, analyzerName, text, analyzeType string) (models.AnalyzeResult, error) {
+	if analyzeType == constants.SearchField {
+		if index == "" {
+			return models.AnalyzeResult{}, fmt.Errorf("search analysis requires an index")
+		}
+		fields, err := NewIndexService(a.client).GetIndexMapping(ctx, index)
+		if err != nil {
+			return models.AnalyzeResult{}, err
+		}
+		var match *models.FieldMapping
+		for i := range fields {
+			if fields[i].Path != analyzerName {
+				continue
+			}
+			if match != nil {
+				return models.AnalyzeResult{}, fmt.Errorf("field %q maps to multiple indices, select a concrete index", analyzerName)
+			}
+			match = &fields[i]
+		}
+		if match == nil {
+			return models.AnalyzeResult{}, fmt.Errorf("unknown mapped field %q", analyzerName)
+		}
+		index = match.SourceIndex
+		switch {
+		case match.SearchAnalyzer != "" && match.SearchAnalyzer != constants.DashString:
+			analyzerName, analyzeType = match.SearchAnalyzer, constants.AnalyzerField
+		case match.Normalizer != "" && match.Normalizer != constants.DashString:
+			analyzerName, analyzeType = match.Normalizer, constants.NormalizerField
+		default:
+			analyzeType = constants.AnalyzeField
+		}
+	}
+	result, err := a.client.GetAnalyze(ctx, index, analyzerName, text, analyzeType)
 	if err != nil {
 		return models.AnalyzeResult{}, fmt.Errorf("analyze request failed: %w", err)
 	}

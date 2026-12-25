@@ -2,8 +2,8 @@ package analyze
 
 import (
 	"context"
-	"errors"
 	"fmt"
+
 	"github.com/mertbahardogan/escope/cmd/core"
 	"github.com/mertbahardogan/escope/internal/connection"
 	"github.com/mertbahardogan/escope/internal/constants"
@@ -16,54 +16,45 @@ import (
 )
 
 var analyzeCmd = &cobra.Command{
-	Use:   "analyze [analyzer_name] [text]",
-	Short: "Analyze text using specified analyzer or tokenizer",
-	Long: `Analyze text using Elasticsearch analyzer or tokenizer.
-	
-Examples:
-  # Analyze text with standard analyzer
-  escope analyze standard "Hello World" --type analyzer
-  
-  # Analyze text with whitespace tokenizer
-  escope analyze whitespace "Hello World" --type tokenizer
-  
-  # Default is analyzer type
-  escope analyze standard "Hello World"`,
+	Use:   "analyze [name] [text]",
+	Short: "Analyze text using a mapped field, analyzer, tokenizer or normalizer",
+	Long:  "Use --type field and --index to resolve a field's analyzer from its mapping. Use --type search for the field's search analyzer. An index is also required for a normalizer or a custom analyzer.",
+	Example: `  escope analyze title "Hello World" --index orders --type field
+  escope analyze sku "Laptop" --index example-v1 --type search
+  escope analyze sku_parts "Café-Laptop_AB/0042" --index example-v1 --type tokenizer
+  escope analyze standard "Hello World"
+  escope analyze whitespace "Hello World" --type tokenizer`,
 	SilenceErrors: true,
 	Args:          cobra.ExactArgs(2),
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		analyzerName := args[0]
 		text := args[1]
 
 		analyzeType, _ := cmd.Flags().GetString("type")
 		if analyzeType == "" {
-			analyzeType = "analyzer"
+			analyzeType = constants.AnalyzerField
 		}
 
-		runAnalyze(analyzerName, text, analyzeType)
+		index, _ := cmd.Flags().GetString(constants.IndexField)
+		return runAnalyze(index, analyzerName, text, analyzeType)
 	},
 }
 
-func runAnalyze(analyzerName, text string, analyzeType string) {
+func runAnalyze(index, analyzerName, text string, analyzeType string) error {
 	client := elastic.NewClientWrapper(connection.GetClient())
 	analyzeService := services.NewAnalyzeService(client)
 
-	result, err := util.ExecuteWithTimeout(func() (models.AnalyzeResult, error) {
-		return analyzeService.AnalyzeText(context.Background(), analyzerName, text, analyzeType)
+	result, err := util.ExecuteWithTimeout(func(ctx context.Context) (models.AnalyzeResult, error) {
+		return analyzeService.AnalyzeText(ctx, index, analyzerName, text, analyzeType)
 	})
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			fmt.Printf("Analyze failed: %s\n", constants.MsgTimeoutGeneric)
-		} else {
-			fmt.Printf("Analyze failed: %v\n", err)
-		}
-		return
+		return err
 	}
 
 	// Display results using generic formatter
 	if len(result.Tokens) == 0 {
 		fmt.Println("No tokens generated")
-		return
+		return nil
 	}
 
 	headers := []string{"Position", "Type", "Start", "End", "Token"}
@@ -92,9 +83,11 @@ func runAnalyze(analyzerName, text string, analyzeType string) {
 
 	formatter := ui.NewGenericTableFormatter()
 	fmt.Print(formatter.FormatTable(headers, rows))
+	return nil
 }
 
 func init() {
-	analyzeCmd.Flags().String("type", "analyzer", "Analyze type: 'analyzer' or 'tokenizer'")
+	analyzeCmd.Flags().String("type", constants.AnalyzerField, "Analysis type (field, search, analyzer, tokenizer or normalizer)")
+	analyzeCmd.Flags().StringP(constants.IndexField, "n", "", "Index for mapped fields and custom analysis")
 	core.RootCmd.AddCommand(analyzeCmd)
 }

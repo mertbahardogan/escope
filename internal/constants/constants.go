@@ -1,8 +1,22 @@
 package constants
 
 const (
-	DefaultInterval = 2
-	MinInterval     = 1
+	DisplayNameFlag          = "display-name"
+	DiskUsageTimeoutSeconds  = 300
+	DiskUsageShardsField     = "_shards"
+	ClusterUUIDField         = "cluster_uuid"
+	AvailableProcessorsField = "available_processors"
+	AllocatedProcessorsField = "allocated_processors"
+	AnalyzerField            = "analyzer"
+	TokenizerField           = "tokenizer"
+	NormalizerField          = "normalizer"
+	AnalyzeField             = "field"
+	AnalyzeTextField         = "text"
+	SearchAnalyzerField      = "search_analyzer"
+
+	MaxCalculatorEntries = 100000
+	DefaultInterval      = 2
+	MinInterval          = 1
 
 	HealthGreen  = "green"
 	HealthYellow = "yellow"
@@ -11,16 +25,14 @@ const (
 	SeverityCritical = "CRITICAL"
 	SeverityWarning  = "WARNING"
 
-	HealthField    = "health"
-	StatusField    = "status"
-	IndexField     = "index"
-	DocsCountField = "docs.count"
-	StoreSizeField = "store.size"
-	PrimaryField   = "pri"
-	ReplicaField   = "rep"
-
-	HeapUsedPctField = "heap_used_percent"
-	CPUPercentField  = "percent"
+	HealthField      = "health"
+	StatusField      = "status"
+	TermVectorFields = "fields"
+	IndexField       = "index"
+	DocsCountField   = "docs.count"
+	StoreSizeField   = "store.size"
+	PrimaryField     = "pri"
+	ReplicaField     = "rep"
 
 	ShardField = "shard"
 	StateField = "state"
@@ -43,7 +55,6 @@ const (
 	NodesField            = "nodes"
 	OSField               = "os"
 	CPUField              = "cpu"
-	JVMMemField           = "mem"
 	FSField               = "fs"
 	TotalField            = "total"
 	TotalInBytesField     = "total_in_bytes"
@@ -62,9 +73,13 @@ const (
 	ShardStateRelocating   = "RELOCATING"
 	ShardStateUnassigned   = "UNASSIGNED"
 
-	NodeRoleData   = "data"
-	NodeRoleMaster = "master"
-	NodeRoleIngest = "ingest"
+	NodeRoleData             = "data"
+	NodeRoleDataPrefix       = NodeRoleData + "_"
+	NumberOfDataNodesField   = "number_of_data_nodes"
+	PrimaryShardCountSetting = "index.number_of_shards"
+	ReplicaCountSetting      = "index.number_of_replicas"
+	NodeRoleMaster           = "master"
+	NodeRoleIngest           = "ingest"
 
 	DefaultTimeout = 5
 
@@ -164,6 +179,7 @@ const (
 	MediumConfidence = 0.5 // Medium confidence
 
 	// Minimum index size to check (ignore very small indices)
+	MaxPrimaryShardBytes = 60 * BytesInGB
 	MinIndexSizeForCheck = 1 * BytesInGB // 1GB minimum
 
 	// Byte conversion constants
@@ -173,10 +189,8 @@ const (
 	BytesInTB = 1024 * 1024 * 1024 * 1024
 
 	// Config defaults
-	DefaultConfigTimeout  = 3
-	DefaultConfigTimeout2 = 30
-	ConfigFilePath        = ".escope.yaml"
-	ConfigFileEnvPath     = "$HOME/.escope.yaml"
+
+	ConfigFilePath = ".escope.yaml"
 
 	GCYoung                     = "young"
 	GCOld                       = "old"
@@ -249,6 +263,9 @@ const (
 
 	CalculatorMsgSaved = "Saved"
 
+	PrivateFileMode                     = 0o600
+	PrivateDirMode                      = 0o700
+	RecordLogTailBytes                  = 512 << 10
 	RecordIntervalSeconds               = 60
 	RecordIntervalMinSeconds            = 1
 	RecordIntervalMaxSeconds            = 86400
@@ -268,6 +285,7 @@ const (
 	RecordSectionHotThreads    = "hot_threads"
 	RecordSectionShardActivity = "shard_activity"
 	RecordSectionNodeActivity  = "node_activity"
+	RecordSectionVectorCache   = "vector_cache"
 
 	RecordShardKeyFmt = "%s|%s|%s"
 )

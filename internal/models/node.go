@@ -1,18 +1,31 @@
 package models
 
+import (
+	"strings"
+
+	"github.com/mertbahardogan/escope/internal/constants"
+)
+
+func IsDataRole(role string) bool {
+	return role == constants.NodeRoleData || strings.HasPrefix(role, constants.NodeRoleDataPrefix)
+}
+
 type NodeInfo struct {
-	Name        string
-	IP          string
-	Roles       []string
-	CPUPercent  string
-	MemPercent  string
-	HeapPercent string
-	DiskPercent string
-	DiskAvail   string
-	DiskTotal   string
-	Documents   int64
-	HeapUsed    string
-	HeapMax     string
+	ID                  string
+	Name                string
+	IP                  string
+	Roles               []string
+	AvailableProcessors int
+	AllocatedProcessors int
+	CPUPercent          string
+	MemPercent          string
+	HeapPercent         string
+	DiskPercent         string
+	DiskAvail           string
+	DiskTotal           string
+	Documents           int64
+	HeapUsed            string
+	HeapMax             string
 }
 
 type NodeStat struct {

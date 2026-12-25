@@ -17,32 +17,32 @@ import (
 var analyzerCmd = &cobra.Command{
 	Use:                "analyzer",
 	Short:              "Show index field analyzer information",
+	Long:               "List field analyzers from the mapping of the selected index or alias.",
+	Example:            "  escope index analyzer --name products",
 	SilenceErrors:      true,
 	DisableSuggestions: true,
 	Args:               cobra.ExactArgs(0),
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		flagName, _ := cmd.Flags().GetString("name")
 		name := resolveIndexName(flagName)
 
 		if name == "" {
-			printIndexNameRequired()
-			fmt.Println("Usage: escope index analyzer [--name <index-name>]")
-			return
+			return indexNameRequired()
 		}
 
-		runIndexAnalyzer(name)
+		return runIndexAnalyzer(name)
 	},
 }
 
-func runIndexAnalyzer(indexName string) {
+func runIndexAnalyzer(indexName string) error {
 	client := elastic.NewClientWrapper(connection.GetClient())
 	indexService := services.NewIndexService(client)
 
-	fields, err := util.ExecuteWithTimeout(func() ([]models.FieldMapping, error) {
-		return indexService.GetIndexMapping(context.Background(), indexName)
+	fields, err := util.ExecuteWithTimeout(func(ctx context.Context) ([]models.FieldMapping, error) {
+		return indexService.GetIndexMapping(ctx, indexName)
 	})
-	if util.HandleServiceErrorWithReturn(err, "Index mapping fetch") {
-		return
+	if err != nil {
+		return err
 	}
 
 	// Filter only fields that have analyzer, search_analyzer, or normalizer
@@ -55,7 +55,7 @@ func runIndexAnalyzer(indexName string) {
 
 	if len(analyzerFields) == 0 {
 		fmt.Printf("No analyzer configuration found for index '%s'\n", indexName)
-		return
+		return nil
 	}
 
 	// Sort fields by path for consistent display
@@ -80,6 +80,7 @@ func runIndexAnalyzer(indexName string) {
 	fmt.Printf("\nIndex: %s\n\n", indexName)
 	fmt.Print(formatter.FormatTable(headers, rows))
 	fmt.Printf("Total: %d fields with analyzer config\n", len(analyzerFields))
+	return nil
 }
 
 func init() {

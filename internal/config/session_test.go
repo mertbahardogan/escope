@@ -57,3 +57,44 @@ func TestPutHostSessionRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSaveHostPreservesUnreadableConfig(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const invalid = "hosts: [unfinished"
+	path, err := configFilePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(invalid), constants.PrivateFileMode); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveHost("another", ConnectionConfig{Host: "http://localhost:9200"}); err == nil {
+		t.Fatal("expected YAML error")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != invalid {
+		t.Fatal("original file was overwritten")
+	}
+}
+
+func TestTimeoutDefaultsAndClear(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, n := range []int{0, -1, 10} {
+		if err := SetConnectionTimeout(n); err != nil {
+			t.Fatal(err)
+		}
+		got, err := GetConnectionTimeout()
+		want := n
+		if want <= 0 {
+			want = constants.DefaultTimeout
+		}
+		if err != nil || got != want {
+			t.Fatal(got, err)
+		}
+	}
+	if err := Clear(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := GetConnectionTimeout(); err != nil || got != constants.DefaultTimeout {
+		t.Fatal(got, err)
+	}
+}

@@ -7,11 +7,13 @@ import (
 )
 
 var upgradeCmd = &cobra.Command{
-	Use:   "upgrade",
-	Short: "Upgrade escope to the latest version",
-	Long:  "Check for updates and upgrade escope to the latest version using go install",
-	Run: func(cmd *cobra.Command, args []string) {
-		upgrade.CheckAndUpgrade()
+	Use:     "upgrade",
+	Short:   "Upgrade escope to the latest version",
+	Long:    "Check for updates and upgrade escope using go install. The installed version is stored in the host config file for the application.",
+	Example: "  escope upgrade",
+	Args:    cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return upgrade.CheckAndUpgrade()
 	},
 }
 

@@ -48,12 +48,16 @@ Applies to Cursor, Copilot, Claude Code, etc.
 - **`--interval`**: sample period in **seconds**; default from constants.
 - Child-process argv and log-header cluster labels are **`internal/record` only**, not `internal/connection`.
 
+The recorder receives connection arguments through a private pipe and checks its separate session file for shutdown. `internal/monitor` computes exact and pattern identifiers during task capture. The CLI, web dashboard and log replay share `JVMHistory.GroupQueries`. Legacy captures can lack pattern data.
+
 ## README
 
 - Update the Command Reference table when commands or important flags change.
 - Add examples in the existing format and sections; do not change overall README structure unless necessary.
 
 ## Makefile (`test-commands`)
+
+`make test` runs Go tests and Node.js dashboard tests. `make test-commands` builds the embedded UI and checks command help without connecting to a cluster.
 
 - Add only non-blocking targets (e.g. `--help`, `--clear`).
 - Do not add interactive session or long-running TUI commands.

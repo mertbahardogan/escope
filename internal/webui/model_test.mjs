@@ -444,7 +444,8 @@ test('vector cache history preserves peaks, missing readings, and distinct node 
 test('vector cache chart escapes node names and preserves small percentages and gaps',()=>{
   const html=largeChart('cachePeak',[{at:now,cachePeak:0.002,cacheNode:'<node>'},{at:now+1000,cachePeak:null}])
   assert.match(html,/&lt;0.01% · &lt;node&gt;/)
-  assert.match(html,/<output[^>]*>— · /)
+  assert.match(html,/<div><small>Latest<\/small><b>—<\/b><\/div>/)
+  assert.match(html,/chart-waiting/)
   assert.doesNotMatch(html,/cache-limit|NaN|<node>/)
 })
 

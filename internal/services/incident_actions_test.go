@@ -20,52 +20,86 @@ type fakeSettingsClient struct {
 func (f *fakeSettingsClient) GetClusterHealth(context.Context) (map[string]any, error) {
 	return nil, nil
 }
+
 func (f *fakeSettingsClient) GetClusterStats(context.Context) (map[string]any, error) {
 	return nil, nil
 }
-func (f *fakeSettingsClient) GetNodes(context.Context) (map[string]any, error)     { return nil, nil }
-func (f *fakeSettingsClient) GetNodesInfo(context.Context) (map[string]any, error) { return nil, nil }
+
+func (f *fakeSettingsClient) GetNodes(context.Context) (map[string]any, error) {
+	return nil, nil
+}
+
+func (f *fakeSettingsClient) GetNodesInfo(context.Context) (map[string]any, error) {
+	return nil, nil
+}
+
 func (f *fakeSettingsClient) GetNodesStats(context.Context) (map[string]any, error) {
 	return nil, nil
 }
-func (f *fakeSettingsClient) GetIndices(context.Context) (map[string]any, error) { return nil, nil }
+
+func (f *fakeSettingsClient) GetIndices(context.Context) (map[string]any, error) {
+	return nil, nil
+}
+
 func (f *fakeSettingsClient) GetIndicesWithSort(context.Context, string, string) ([]map[string]any, error) {
 	return nil, nil
 }
+
 func (f *fakeSettingsClient) GetIndexStats(context.Context, string) (map[string]any, error) {
 	return nil, nil
 }
-func (f *fakeSettingsClient) GetShards(context.Context) (map[string]any, error) { return nil, nil }
+
+func (f *fakeSettingsClient) GetShards(context.Context) (map[string]any, error) {
+	return nil, nil
+}
+
 func (f *fakeSettingsClient) GetShardsWithSort(context.Context, string, string) ([]map[string]any, error) {
 	return nil, nil
 }
+
 func (f *fakeSettingsClient) GetLuceneStats(context.Context) (map[string]any, error) {
 	return nil, nil
 }
-func (f *fakeSettingsClient) GetSegments(context.Context) (map[string]any, error) { return nil, nil }
+
+func (f *fakeSettingsClient) GetSegments(context.Context) (map[string]any, error) {
+	return nil, nil
+}
+
 func (f *fakeSettingsClient) GetTermvectors(context.Context, string, string, []string) (map[string]any, error) {
 	return nil, nil
 }
+
 func (f *fakeSettingsClient) GetAnalyze(context.Context, string, string, string, string) (map[string]any, error) {
 	return nil, nil
 }
+
 func (f *fakeSettingsClient) GetDiskUsage(context.Context, string) (map[string]json.RawMessage, error) {
 	return nil, nil
 }
+
 func (f *fakeSettingsClient) GetIndexMapping(context.Context, string) (map[string]any, error) {
 	return nil, nil
 }
+
 func (f *fakeSettingsClient) GetIndexSettings(context.Context, string) (map[string]any, error) {
 	return f.settings, nil
 }
+
 func (f *fakeSettingsClient) CountWithBody(context.Context, string, []byte) (int64, error) {
 	return 0, nil
 }
+
 func (f *fakeSettingsClient) SearchWithBody(context.Context, string, []byte) (map[string]any, error) {
 	return nil, nil
 }
-func (f *fakeSettingsClient) Ping(context.Context) error       { return nil }
-func (f *fakeSettingsClient) GetClient() *elasticsearch.Client { return f.es }
+
+func (f *fakeSettingsClient) Ping(context.Context) error {
+	return nil
+}
+
+func (f *fakeSettingsClient) GetClient() *elasticsearch.Client {
+	return f.es
+}
 
 func TestValidateIncidentSetting(t *testing.T) {
 	if v, err := ValidateIncidentSetting(SettingNumberOfReplicas, "0"); err != nil || v != 0 {

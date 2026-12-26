@@ -48,8 +48,11 @@ function compact(entry) {
 
 const retentionMS = 24 * 60 * 60 * 1000
 const prune24h = samples => {
-  const cutoff = Date.now() - retentionMS
-  return samples.filter(p => Number.isFinite(p?.at) && p.at >= cutoff)
+  const valid = samples.filter(p => Number.isFinite(p?.at))
+  if (!valid.length) return []
+  const newest = valid.reduce((max, p) => p.at > max ? p.at : max, valid[0].at)
+  const cutoff = newest - retentionMS
+  return valid.filter(p => p.at >= cutoff)
 }
 
 export function remember(entry) {

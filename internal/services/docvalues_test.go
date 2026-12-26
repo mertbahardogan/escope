@@ -17,53 +17,87 @@ type fakeDocValueClient struct {
 func (f *fakeDocValueClient) GetClusterHealth(context.Context) (map[string]any, error) {
 	return nil, nil
 }
+
 func (f *fakeDocValueClient) GetClusterStats(context.Context) (map[string]any, error) {
 	return nil, nil
 }
-func (f *fakeDocValueClient) GetNodes(context.Context) (map[string]any, error)     { return nil, nil }
-func (f *fakeDocValueClient) GetNodesInfo(context.Context) (map[string]any, error) { return nil, nil }
+
+func (f *fakeDocValueClient) GetNodes(context.Context) (map[string]any, error) {
+	return nil, nil
+}
+
+func (f *fakeDocValueClient) GetNodesInfo(context.Context) (map[string]any, error) {
+	return nil, nil
+}
+
 func (f *fakeDocValueClient) GetNodesStats(context.Context) (map[string]any, error) {
 	return nil, nil
 }
-func (f *fakeDocValueClient) GetIndices(context.Context) (map[string]any, error) { return nil, nil }
+
+func (f *fakeDocValueClient) GetIndices(context.Context) (map[string]any, error) {
+	return nil, nil
+}
+
 func (f *fakeDocValueClient) GetIndicesWithSort(context.Context, string, string) ([]map[string]any, error) {
 	return nil, nil
 }
+
 func (f *fakeDocValueClient) GetIndexStats(context.Context, string) (map[string]any, error) {
 	return nil, nil
 }
-func (f *fakeDocValueClient) GetShards(context.Context) (map[string]any, error) { return nil, nil }
+
+func (f *fakeDocValueClient) GetShards(context.Context) (map[string]any, error) {
+	return nil, nil
+}
+
 func (f *fakeDocValueClient) GetShardsWithSort(context.Context, string, string) ([]map[string]any, error) {
 	return nil, nil
 }
+
 func (f *fakeDocValueClient) GetLuceneStats(context.Context) (map[string]any, error) {
 	return nil, nil
 }
-func (f *fakeDocValueClient) GetSegments(context.Context) (map[string]any, error) { return nil, nil }
+
+func (f *fakeDocValueClient) GetSegments(context.Context) (map[string]any, error) {
+	return nil, nil
+}
+
 func (f *fakeDocValueClient) GetTermvectors(context.Context, string, string, []string) (map[string]any, error) {
 	return nil, nil
 }
+
 func (f *fakeDocValueClient) GetAnalyze(context.Context, string, string, string, string) (map[string]any, error) {
 	return nil, nil
 }
+
 func (f *fakeDocValueClient) GetDiskUsage(context.Context, string) (map[string]json.RawMessage, error) {
 	return nil, nil
 }
+
 func (f *fakeDocValueClient) GetIndexMapping(context.Context, string) (map[string]any, error) {
 	return f.mapping, nil
 }
+
 func (f *fakeDocValueClient) GetIndexSettings(context.Context, string) (map[string]any, error) {
 	return nil, nil
 }
+
 func (f *fakeDocValueClient) CountWithBody(context.Context, string, []byte) (int64, error) {
 	return 0, nil
 }
+
 func (f *fakeDocValueClient) SearchWithBody(_ context.Context, _ string, body []byte) (map[string]any, error) {
 	f.body = body
 	return f.search, nil
 }
-func (f *fakeDocValueClient) Ping(context.Context) error       { return nil }
-func (f *fakeDocValueClient) GetClient() *elasticsearch.Client { return nil }
+
+func (f *fakeDocValueClient) Ping(context.Context) error {
+	return nil
+}
+
+func (f *fakeDocValueClient) GetClient() *elasticsearch.Client {
+	return nil
+}
 
 func TestInspectDocValuesSourceDisabled(t *testing.T) {
 	client := &fakeDocValueClient{

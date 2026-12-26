@@ -31,7 +31,8 @@ export function readRoute(hash,entries) {
   }
   const tab=!fleet && metricTabs.includes(get('tab')) ? get('tab') : 'overview'
   const grid=defaultTable(tab)
-  if (['all','user','system'].includes(get('scope'))) grid.scope=get('scope')
+  if (view==='metrics' && ['indices','shards'].includes(tab) && ['all','user','system'].includes(get('scope'))) grid.scope=get('scope')
+  else if (view==='topology' && ['all','user','system'].includes(get('scope'))) grid.scope=get('scope')
   if (tab!=='overview') {
     grid.query=get('q')
     if (sortable(tab,get('sort'))) {
@@ -99,9 +100,9 @@ export function routeHash({entries,id,view,focus,filters,metric,status,grid,inte
     if (enabled!=='data') p.set('roles',enabled)
   }
   if (view==='topology' && expanded) p.set('expanded','1')
-  if (grid.scope && grid.scope!=='user') p.set('scope',grid.scope)
   if (view==='metrics' && !fleet && grid.tab!=='overview') {
     p.set('tab',grid.tab)
+    if (['indices','shards'].includes(grid.tab) && grid.scope && grid.scope!=='user') p.set('scope',grid.scope)
     if (grid.query) p.set('q',grid.query)
     if (grid.page) p.set('page',grid.page+1)
     if (grid.sort) p.set('sort',grid.sort)

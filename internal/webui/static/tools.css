@@ -20,7 +20,7 @@
 .tool-content[aria-busy] {cursor:progress}
 .tool-content[aria-busy] button {opacity:.6;cursor:progress}
 .tool-content[aria-busy]:empty:before {content:'Loading…';color:var(--muted)}
-.tool-box,.facts {background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:20px;margin-bottom:16px;min-width:0}
+.tool-box,.facts {background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px;margin-bottom:18px;min-width:0;box-shadow:0 4px 16px #00000022}
 #analysis>p {margin:-6px 0 18px}
 .tool-box h3 {margin-bottom:16px;color:var(--text);font-size:16px;overflow-wrap:anywhere}
 .tool-box p {margin-top:8px;line-height:1.6;overflow-wrap:anywhere}
@@ -67,8 +67,10 @@
 .inputs label:has(#mapped-field) {flex:1 1 230px;max-width:100%}
 #workbench #tool-choice {display:none}
 #parameters,#knn-parameters:not([hidden]) {display:grid;grid-template-columns:repeat(auto-fit,minmax(143px,1fr));gap:16px}
-.facts {display:grid;gap:20px;grid-template-columns:repeat(auto-fit,minmax(122px,1fr))}
-.facts b {display:block;margin-top:3px;font-size:17px;font-weight:600;overflow-wrap:anywhere}
+.facts {display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));padding:16px}
+.facts>div {background:color-mix(in srgb,var(--bg) 65%,var(--panel));border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.facts small {font-size:11.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.03em;font-weight:500}
+.facts b {display:block;margin-top:4px;font-size:18px;font-weight:700;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 #timeline {margin-top:24px}
 #timeline p {margin-top:6px}
 .tool-filter {width:min(100%,260px);display:flex;align-items:center;gap:8px;margin:16px 0 8px;color:var(--muted)}
@@ -129,7 +131,9 @@
 .host-row>div {flex:1 1 180px;min-width:0;overflow-wrap:anywhere}
 .host-row p {margin-top:3px}
 .active-label {border-radius:4px;padding:3px 6px;margin-left:6px}
-.index-links {display:flex;flex-wrap:wrap;gap:16px;padding:16px 24px;border-bottom:1px solid var(--line)}
+.index-links {display:flex;flex-wrap:wrap;gap:8px;padding:14px 20px;border-bottom:1px solid var(--line)}
+.index-links .link {padding:6px 11px;border-radius:999px;border:1px solid var(--edge);background:color-mix(in srgb,var(--bg) 60%,var(--panel));font-size:12.5px;font-weight:500;color:var(--body);text-decoration:none;transition:border-color .12s ease,color .12s ease,background .12s ease}
+.index-links .link:hover {border-color:var(--mint);color:var(--mint);background:#54dfb812;text-decoration:none}
 #workbench tbody tr {cursor:default}
 #workbench #plan td:last-child {max-width:500px;white-space:normal;min-width:100px}
 @media(min-width:991px) and (max-width:1250px) {

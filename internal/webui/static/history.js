@@ -44,6 +44,12 @@ function compact(entry) {
   return sample
 }
 
+const retentionMS = 24 * 60 * 60 * 1000
+const prune24h = samples => {
+  const cutoff = Date.now() - retentionMS
+  return samples.filter(p => Number.isFinite(p?.at) && p.at >= cutoff)
+}
+
 export function remember(entry) {
   const {ClusterUUID,Health}=entry.data.cluster.raw
   const prefix='escope.history.'
@@ -64,11 +70,12 @@ export function remember(entry) {
       if (Array.isArray(stored?.sources) && stored.sources.every(row=>Array.isArray(row) && row.length===4 && row.every(v=>typeof v==='string'))) entry.pressureSources=stored.sources
       if (Array.isArray(stored?.pressureState)) entry.pressureState=stored.pressureState.map(row=>Array.isArray(row) && row.length===4 && row.every(v=>v===null || Number.isFinite(v))?row:null)
       const samples=Array.isArray(stored)?stored:stored?.samples
-      if (Array.isArray(samples)) entry.history=samples.filter(p=>Number.isFinite(p?.at)).slice(-limit)
+      if (Array.isArray(samples)) entry.history=prune24h(samples).slice(-limit)
         .map(p=>Object.hasOwn(p,'cpuAvg') ? p : {...p,cpu:null,cpuAvg:p.cpu ?? null})
     } catch {}
   }
   entry.history.push(compact(entry))
+  entry.history=prune24h(entry.history)
   if (entry.history.length>limit) entry.history.shift()
   persist(entry)
   if (migrate && !entry.temporary) {
@@ -256,12 +263,10 @@ export function history(ctx) {
     if (gc && id || combined) samples=jvmSamples(entry,points,id)
     nodeSamples=combined?samples:null
     const storedCount=entry.history?.length || 0
-    const refreshSec=Number(document.querySelector('#interval select')?.value || 10)
-    const approxWindow=refreshSec>0?` (~${Math.max(1,Math.round(historyLimit*refreshSec/60))} min at ${refreshSec>=60?refreshSec/60+'m':refreshSec+'s'})`:''
     el('retention').hidden=false
     el('retention').textContent=entry.temporary
-      ? `Browser storage unavailable. History stays in this tab (${storedCount} samples saved).`
-      : `Stored in browser localStorage · ${storedCount} samples saved (last ${historyLimit}${approxWindow} used for forecasts & query reports).`
+      ? `Tab-only · ${storedCount} samples (max 24h)`
+      : `24h retention · ${storedCount} samples in browser (last ${historyLimit} used for forecasts & queries).`
     const forecasts=new Map(entry.data.nodes.map(n=>[n.raw.ID,n.forecast]))
     mountChart(el('timeline'),key,samples,id?'node':'cluster',id?forecasts.get(id):entry.data.cluster.forecast,picker.selectedOptions[0]?.textContent || 'Node',selection,ctx.changed,entry)
     el('trends').innerHTML=cache?trends(nodes,points,id,forecasts):''

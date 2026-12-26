@@ -2,7 +2,7 @@ import {$, icon, esc, title, select, time, getIncludeSystem, setIncludeSystem} f
 import {model, sameCluster, updateThreads, applyForecast, trackIssues, visibleIssues, missingMetrics, measures, vectorCacheMetric, roles, historyLimit, healthLabels} from './model.js'
 import {drawGraph, drawOverview, initGraph, fit, defaultFilters} from './graph.js'
 import {details} from './details.js'
-import {issueView,issueResults,issueChanges,capacityFilter} from './issues.js'
+import {issueView,issueResults,issueChanges,capacityFilter,formatIncidentMarkdown} from './issues.js'
 import {charts, mountChart, explorer, table} from './metrics.js'
 import {allClusters, aggregate, overview, overviewPanel, comparison, statusOf, sampleClusters} from './overview.js'
 
@@ -789,6 +789,16 @@ document.addEventListener('click', e => {
     return openTool(recurringTool,{fingerprint:d.match,minCPU:selection.minCPU,groupBy:selection.groupBy})
   }
   if (d.queryAt) return openTool('history',{series:'jvm',historyNode:d.queryNode,sampleAt:Number(d.queryAt),fingerprint:d.match,minCPU:selection.minCPU,groupBy:selection.groupBy})
+  if (b.hasAttribute('data-copy-incident') && data) {
+    const md=formatIncidentMarkdown(data,selection)
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(md).then(()=>{
+        b.textContent='Copied!'
+        setTimeout(()=>{if (b.isConnected) b.textContent='Copy summary'},1500)
+      })
+    }
+    return
+  }
   if (b.hasAttribute('data-back')) {
     if (history.length > 1) history.back()
     else navigate('topology')
@@ -874,6 +884,22 @@ document.addEventListener('keydown', e => {
     if (view==='metrics' && $('table-query')) return $('table-query').focus()
     if (view !== 'topology') navigate('topology')
     $('query').focus()
+  }
+  if (!e.target.matches('input,select,textarea') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const k=e.key.toLowerCase()
+    if (k==='1') return navigate('topology')
+    if (k==='2') return navigate('metrics')
+    if (k==='3') return navigate('issues')
+    if (k==='4' && !isOverview()) return navigate('tools')
+    if (k==='r') return refresh()
+    if (k==='s') {
+      const next=!getIncludeSystem()
+      setIncludeSystem(next)
+      grid.scope=next?'all':'user'
+      grid.page=0
+      render()
+      saveRoute(true)
+    }
   }
 })
 

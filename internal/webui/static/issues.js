@@ -51,10 +51,11 @@ function issueRow(i,compact) {
 function groupBlock(group,compact,hidden=0) {
   const i=group[0],tone=issueTone(i)
   const limit=i.limit!=null?`<small>Limit ${percent(i.limit)}</small>`:''
+  const suggestion=i.advice || (i.label==='Cluster unavailable'?'Check cluster connectivity, firewall rules, and monitoring credentials in Connections.':'')
   return `<section class="issue-group ${tone}"><div class="issue-group-head">
     ${compact?marker(tone):badge(tone,healthLabels[tone])}
     <h3>${esc(i.label)}${hidden?' · +'+number(hidden)+' more':''}</h3>${limit}</div>
-    ${!compact && i.advice?`<p>${esc(i.advice)}</p>`:''}
+    ${!compact && suggestion?`<div class="issue-suggestion"><b>Suggestion</b><span>${esc(suggestion)}</span></div>`:''}
     ${group.map(item=>issueRow(item,compact)).join('')}</section>`
 }
 
@@ -102,6 +103,23 @@ export function issueResults(data,state) {
   return issuePreview([],data.counts?.pending)
 }
 
+export function formatIncidentMarkdown(data,state={}) {
+  const list=filteredIssues(data,state)
+  const title=data.clusters?'All clusters':(data.cluster?.raw.Health.ClusterName || 'Cluster')
+  const lines=[
+    `### escope incident summary (${title})`,
+    `- Time: ${new Date().toISOString()}`,
+    `- Active issues: ${list.length}`
+  ]
+  for (const g of grouped(list)) {
+    const first=g[0]
+    const advice=first.advice || (first.label==='Cluster unavailable'?'Check cluster connectivity, firewall rules, and monitoring credentials in Connections.':'')
+    lines.push(`- **[${healthLabels[issueTone(first)]}] ${first.label}** (${g.length}): ${g.map(x=>resourceName(x) || x.detail).slice(0,6).join(', ')}`)
+    if (advice) lines.push(`  - Suggestion: ${advice}`)
+  }
+  return lines.join('\n')
+}
+
 export function issueView(data,state) {
   const choices=['',...issueSeverities].filter(k=>k!=='offline' || data.clusters || state.severity===k)
   const incidents=visibleIssues(data)
@@ -118,7 +136,7 @@ export function issueView(data,state) {
       ${k?'<i class="dot"></i>':''}${healthLabels[k] || 'Incidents'} <b>${number(count)}</b></button>`
   }).join('')
   const clusters=data.clusters?Object.fromEntries([['','All clusters'],...data.clusters.map(c=>[c.alias,c.label])]):null
-  return `<div class="issue-heading"><h1>Active issues <span class="count">${number(incidents.length)}</span></h1>${issueChanges(data)}</div>
+  return `<div class="issue-heading"><h1>Active issues <span class="count">${number(incidents.length)}</span></h1>${issueChanges(data)}<button type="button" class="control copy-incident-btn" data-copy-incident>Copy summary</button></div>
     <div class="issue-controls"><div class="severity-tabs" role="group" aria-label="Severity">${filters}</div>
     ${clusters?`<label class="control" id="issue-cluster">${select('Filter issues by cluster',clusters,state.issueCluster || '')}</label>`:''}
     <label class="search">${icon('search',16)}<input type="search" id="issue-query" aria-label="Search issues" placeholder="Search issues" value="${esc(state.issueSearch)}"></label></div>

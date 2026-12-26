@@ -36,7 +36,7 @@ export function openTools(id,entry,index,sample,selection={},changed=()=>{}) {
   const menuOffset=root.querySelector('.tool-menu')?.scrollTop ?? 0
   closeTools()
   const selected=items.find(i=>i.id===id) || items[0]
-  if (selected.render!==indexTools && selected.id!=='calculator') delete selection.index
+  if (selected.render!==indexTools && selected.id!=='calculator' && selected.id!=='incident') delete selection.index
   const available=entry.id==null ? [items.find(item=>item.id==='hosts')] : items
   root.hidden=false
   root.innerHTML=`<div class="tool-menu">${panels.map(([label,,tools])=>`<h4>${label}</h4>${tools.map(([key,name,symbol])=>{

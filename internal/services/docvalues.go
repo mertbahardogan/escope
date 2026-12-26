@@ -38,6 +38,7 @@ type DocValueField struct {
 	Path      string `json:"path"`
 	Type      string `json:"type"`
 	DocValues bool   `json:"doc_values"`
+	Nested    bool   `json:"nested,omitempty"`
 }
 
 type DocValueRecord struct {
@@ -180,7 +181,7 @@ func parseDocValueMapping(raw map[string]any) (bool, []DocValueField) {
 			}
 		}
 		if props, ok := mappings["properties"].(map[string]any); ok {
-			walkDocValueProps("", props, seen)
+			walkDocValueProps("", props, false, seen)
 		}
 	}
 
@@ -197,7 +198,7 @@ func parseDocValueMapping(raw map[string]any) (bool, []DocValueField) {
 	return sourceEnabled, fields
 }
 
-func walkDocValueProps(prefix string, props map[string]any, out map[string]DocValueField) {
+func walkDocValueProps(prefix string, props map[string]any, inNested bool, out map[string]DocValueField) {
 	for name, rawProp := range props {
 		prop, ok := rawProp.(map[string]any)
 		if !ok {
@@ -208,12 +209,15 @@ func walkDocValueProps(prefix string, props map[string]any, out map[string]DocVa
 			path = prefix + "." + name
 		}
 		fieldType, _ := prop["type"].(string)
+		childNested := inNested || fieldType == "nested"
 		if subProps, ok := prop["properties"].(map[string]any); ok && len(subProps) > 0 {
-			walkDocValueProps(path, subProps, out)
+			walkDocValueProps(path, subProps, childNested, out)
 		} else if fieldType != "" {
-			dv := !nonDocValueTypes[fieldType]
-			if explicit, ok := prop["doc_values"].(bool); ok {
-				dv = explicit
+			dv := !childNested && !nonDocValueTypes[fieldType]
+			if !childNested {
+				if explicit, ok := prop["doc_values"].(bool); ok {
+					dv = explicit
+				}
 			}
 			existing, exists := out[path]
 			if !exists || (dv && !existing.DocValues) {
@@ -221,11 +225,12 @@ func walkDocValueProps(prefix string, props map[string]any, out map[string]DocVa
 					Path:      path,
 					Type:      fieldType,
 					DocValues: dv,
+					Nested:    childNested,
 				}
 			}
 		}
 		if multi, ok := prop["fields"].(map[string]any); ok && len(multi) > 0 {
-			walkDocValueProps(path, multi, out)
+			walkDocValueProps(path, multi, childNested, out)
 		}
 	}
 }

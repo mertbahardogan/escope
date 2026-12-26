@@ -1,4 +1,4 @@
-import {esc,icon,number,time,percent,bytes,size,unit,sampleCount,getIncludeSystem,setIncludeSystem} from './ui.js'
+import {esc,icon,number,time,percent,bytes,size,unit,sampleCount,getIncludeSystem,setIncludeSystem,copyText} from './ui.js'
 import {model,healthLabels,clusterStatus,metricTone,visibleIssues} from './model.js'
 import {issueList} from './issues.js'
 import {clusterMetrics} from './details.js'
@@ -196,8 +196,9 @@ function distribution(target,m,ctx={}) {
         ${section('Node gaps (0 copies)',data.gapList.slice(0,8).map(x=>`<button data-key="${esc(x.key)}">${esc(x.index)}</button> missing on ${x.nodes.map(esc).join(', ')}`))}
       </div>
     </div>`
-    summaryBox.querySelector('[data-copy-summary]').onclick=()=>{
-      if (navigator.clipboard) navigator.clipboard.writeText(mdLines).then(()=>ctx.tell?.('Distribution summary copied as Markdown.'))
+    summaryBox.querySelector('[data-copy-summary]').onclick=async()=>{
+      const ok=await copyText(mdLines)
+      ctx.tell?.(ok?'Distribution summary copied as Markdown.':'Clipboard unavailable — copy manually from the summary card.',!ok)
     }
   }
 

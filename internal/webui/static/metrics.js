@@ -147,37 +147,42 @@ export function largeChart(key, points, scope, forecast) {
   return `<div class="chart-head"><h2>${label}</h2><label class="control chart-range">${select('Time range',{'0':'All (24h)','5':'Last 5m','15':'Last 15m','60':'Last 1h','360':'Last 6h','1440':'Last 24h'},'0')}</label></div>${summaryStats}${detail}${breaches}${prediction}${plotHTML}${recentTable}`
 }
 
-export function mountChart(root,key,points,scope,forecast,node,state={},changed=()=>{},entry) {
+export function mountChart(root,key,points,scope,forecast,node,state={},changed=()=>{},entry,showRange=true) {
   const active=document.activeElement
   const scroll=root.querySelector('.query-rows')?.scrollTop
   const focused=active?.id==='plot' && root.contains(active)
   const jvm=key==='jvm'
   const inspected=jvm?state.sampleAt:focused && active.dataset.at
-  const rangeKey=!jvm && state.chartRange || '0'
+  const rangeKey=!jvm && showRange && state.chartRange || '0'
   const cutoff=Number(rangeKey)>0?Date.now()-Number(rangeKey)*60000:0
-  const sourcePoints=(!jvm && scope==='cluster' && Array.isArray(entry?.history) && entry.history.length>=points.length)
+  const hasStoredMetric=!jvm && showRange && scope==='cluster' && Array.isArray(entry?.history) &&
+    entry.history.length>=points.length && entry.history.some(p=>Number.isFinite(p?.[key]))
+  const sourcePoints=hasStoredMetric
     ? entry.history.map(p=>({...p,thresholds:points.at(-1)?.thresholds}))
     : points
-  const viewPoints=cutoff?sourcePoints.filter(p=>p.at>=cutoff):sourcePoints
-  const activePoints=viewPoints.length?viewPoints:points
-  root.innerHTML=jvm?jvmChart(points,node):largeChart(key,activePoints,scope,forecast)
+  const activePoints=cutoff?sourcePoints.filter(p=>p.at>=cutoff):sourcePoints
+  if (jvm) {
+    root.innerHTML=jvmChart(points,node)
+  } else if (!activePoints.length) {
+    root.innerHTML=`<div class="chart-head"><h2>${esc(chartLabel(key,scope))}</h2>${showRange?`<label class="control chart-range">${select('Time range',{'0':'All (24h)','5':'Last 5m','15':'Last 15m','60':'Last 1h','360':'Last 6h','1440':'Last 24h'},rangeKey)}</label>`:''}</div><p class="chart-waiting">No samples in this time range.</p>`
+  } else {
+    root.innerHTML=largeChart(key,activePoints,scope,forecast)
+    if (!showRange) root.querySelector('.chart-range')?.remove()
+  }
   const rangeSel=root.querySelector('.chart-range select')
   if (rangeSel) {
     rangeSel.value=rangeKey
-    const labelSpan=root.querySelector('.chart-range .select-label, .chart-range')?.childNodes?.[0]
-    if (rangeSel.selectedOptions[0]) {
-      const txt=rangeSel.selectedOptions[0].textContent
-      const host=root.querySelector('.chart-range')
-      if (host && host.firstChild && host.firstChild.nodeType===3) host.firstChild.textContent=txt
-      else if (labelSpan && labelSpan.nodeType===3) labelSpan.textContent=txt
+    const host=root.querySelector('.chart-range')
+    if (rangeSel.selectedOptions[0] && host?.firstChild?.nodeType===3) {
+      host.firstChild.textContent=rangeSel.selectedOptions[0].textContent
     }
     rangeSel.onchange=()=>{
       state.chartRange=rangeSel.value
-      mountChart(root,key,points,scope,forecast,node,state,changed,entry)
+      mountChart(root,key,points,scope,forecast,node,state,changed,entry,showRange)
     }
   }
   const plot=root.querySelector('#plot')
-  if (!plot) return
+  if (!plot || !activePoints.length) return
   const start=activePoints[0].at, duration=activePoints.at(-1).at-start
   const end=activePoints.length-1
   points=activePoints

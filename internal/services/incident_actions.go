@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -18,10 +20,25 @@ const (
 	maxIncidentReplicas     = 10
 )
 
-type IncidentSettings struct {
+type IncidentIndexSettings struct {
 	Index            string `json:"index"`
 	NumberOfReplicas string `json:"number_of_replicas"`
 	RefreshInterval  string `json:"refresh_interval"`
+}
+
+type IncidentSettings struct {
+	Index            string                  `json:"index"`
+	IsAlias          bool                    `json:"is_alias"`
+	NumberOfReplicas string                  `json:"number_of_replicas"`
+	RefreshInterval  string                  `json:"refresh_interval"`
+	BackingIndices   []IncidentIndexSettings `json:"backing_indices"`
+}
+
+type IncidentApplyResult struct {
+	Acknowledged bool              `json:"acknowledged"`
+	Outcome      string            `json:"outcome"`
+	Message      string            `json:"message,omitempty"`
+	Settings     *IncidentSettings `json:"settings,omitempty"`
 }
 
 func GetIncidentSettings(ctx context.Context, client interfaces.ElasticClient, indexName string) (*IncidentSettings, error) {
@@ -29,20 +46,52 @@ func GetIncidentSettings(ctx context.Context, client interfaces.ElasticClient, i
 	if err != nil {
 		return nil, err
 	}
-	out := &IncidentSettings{
-		Index:            indexName,
-		NumberOfReplicas: "1",
-		RefreshInterval:  "1s",
-	}
+	byIndex := make(map[string]*IncidentIndexSettings)
 	for _, r := range rows {
+		src := strings.TrimSpace(r.SourceIndex)
+		if src == "" {
+			src = indexName
+		}
+		entry, ok := byIndex[src]
+		if !ok {
+			entry = &IncidentIndexSettings{
+				Index:            src,
+				NumberOfReplicas: "1",
+				RefreshInterval:  "1s",
+			}
+			byIndex[src] = entry
+		}
 		switch r.Key {
 		case SettingNumberOfReplicas:
-			out.NumberOfReplicas = r.Value
+			entry.NumberOfReplicas = r.Value
 		case SettingRefreshInterval:
-			out.RefreshInterval = r.Value
+			entry.RefreshInterval = r.Value
 		}
 	}
-	return out, nil
+	if len(byIndex) == 0 {
+		byIndex[indexName] = &IncidentIndexSettings{
+			Index:            indexName,
+			NumberOfReplicas: "1",
+			RefreshInterval:  "1s",
+		}
+	}
+	names := make([]string, 0, len(byIndex))
+	for name := range byIndex {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	backing := make([]IncidentIndexSettings, 0, len(names))
+	for _, name := range names {
+		backing = append(backing, *byIndex[name])
+	}
+	first := backing[0]
+	return &IncidentSettings{
+		Index:            indexName,
+		IsAlias:          len(backing) > 1 || first.Index != indexName,
+		NumberOfReplicas: first.NumberOfReplicas,
+		RefreshInterval:  first.RefreshInterval,
+		BackingIndices:   backing,
+	}, nil
 }
 
 func ValidateIncidentSetting(key, value string) (any, error) {
@@ -64,10 +113,32 @@ func ValidateIncidentSetting(key, value string) (any, error) {
 	}
 }
 
-func ApplyIncidentSetting(ctx context.Context, client interfaces.ElasticClient, indexName, key, value string) (map[string]any, error) {
+func sameIndexSet(resolved []IncidentIndexSettings, expected []string) bool {
+	if len(expected) == 0 {
+		return true
+	}
+	got := make([]string, 0, len(resolved))
+	for _, b := range resolved {
+		got = append(got, b.Index)
+	}
+	want := make([]string, len(expected))
+	copy(want, expected)
+	sort.Strings(got)
+	sort.Strings(want)
+	return slices.Equal(got, want)
+}
+
+func ApplyIncidentSetting(ctx context.Context, client interfaces.ElasticClient, indexName, key, value string, expectedIndices []string) (*IncidentApplyResult, error) {
 	typed, err := ValidateIncidentSetting(key, value)
 	if err != nil {
 		return nil, err
+	}
+	current, err := GetIncidentSettings(ctx, client, indexName)
+	if err != nil {
+		return nil, fmt.Errorf("could not verify target indices before update: %w", err)
+	}
+	if !sameIndexSet(current.BackingIndices, expectedIndices) {
+		return nil, fmt.Errorf("target backing indices changed since preview; reload current settings and confirm again")
 	}
 	es := client.GetClient()
 	if es == nil {
@@ -87,16 +158,60 @@ func ApplyIncidentSetting(ctx context.Context, client interfaces.ElasticClient, 
 		return nil, err
 	}
 	defer res.Body.Close()
-	respBytes, _ := io.ReadAll(res.Body)
+	respBytes, readErr := io.ReadAll(res.Body)
+	if readErr != nil {
+		refreshed, _ := GetIncidentSettings(ctx, client, indexName)
+		return &IncidentApplyResult{
+			Acknowledged: false,
+			Outcome:      "uncertain",
+			Message:      "response body could not be read; verify current settings",
+			Settings:     refreshed,
+		}, nil
+	}
 	if res.IsError() {
 		return nil, fmt.Errorf("settings update failed (%d): %s", res.StatusCode, strings.TrimSpace(string(respBytes)))
 	}
-	var out map[string]any
-	if len(respBytes) > 0 {
-		_ = json.Unmarshal(respBytes, &out)
+	trimmed := strings.TrimSpace(string(respBytes))
+	if trimmed == "" {
+		refreshed, _ := GetIncidentSettings(ctx, client, indexName)
+		return &IncidentApplyResult{
+			Acknowledged: false,
+			Outcome:      "uncertain",
+			Message:      "empty response body; acknowledgment missing",
+			Settings:     refreshed,
+		}, nil
 	}
-	if out == nil {
-		out = map[string]any{"acknowledged": true}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+		refreshed, _ := GetIncidentSettings(ctx, client, indexName)
+		return &IncidentApplyResult{
+			Acknowledged: false,
+			Outcome:      "uncertain",
+			Message:      "malformed JSON response; acknowledgment missing",
+			Settings:     refreshed,
+		}, nil
 	}
-	return out, nil
+	ack, hasAck := parsed["acknowledged"].(bool)
+	refreshed, _ := GetIncidentSettings(ctx, client, indexName)
+	if !hasAck {
+		return &IncidentApplyResult{
+			Acknowledged: false,
+			Outcome:      "uncertain",
+			Message:      "acknowledged field missing from response",
+			Settings:     refreshed,
+		}, nil
+	}
+	if !ack {
+		return &IncidentApplyResult{
+			Acknowledged: false,
+			Outcome:      "not_acknowledged",
+			Message:      "Elasticsearch returned acknowledged: false",
+			Settings:     refreshed,
+		}, nil
+	}
+	return &IncidentApplyResult{
+		Acknowledged: true,
+		Outcome:      "acknowledged",
+		Settings:     refreshed,
+	}, nil
 }

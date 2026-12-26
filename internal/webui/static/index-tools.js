@@ -1,4 +1,4 @@
-import {esc,number,bytes,percent,getIncludeSystem,setIncludeSystem} from './ui.js'
+import {esc,number,bytes,percent,getIncludeSystem,setIncludeSystem,copyText} from './ui.js'
 import {action,field,group,check,choose,grid,options,box,stats,quantity} from './workbench.js'
 
 const split=text=>text.split(',').map(s=>s.trim()).filter(Boolean)
@@ -174,8 +174,8 @@ function docvalues(ctx) {
         chip.classList.toggle('active',list.has(name))
         return
       }
-      if (e.target.closest('[data-copy-query]') && navigator.clipboard) {
-        navigator.clipboard.writeText(res.query).then(()=>tell('Query JSON copied to clipboard.'))
+      if (e.target.closest('[data-copy-query]')) {
+        copyText(res.query).then(ok=>tell(ok?'Query JSON copied to clipboard.':'Clipboard unavailable — select and copy the JSON manually.',!ok))
       }
     }
   }
@@ -195,7 +195,7 @@ function docvalues(ctx) {
   on('dv-inspect',()=>runInspect(false))
   on('dv-load-fields',()=>runInspect(true))
   el('index-name').onkeydown=e=>{if (e.key==='Enter') ctx.run(()=>runInspect(true))}
-  if (ctx.value('index-name')) ctx.run(()=>runInspect(true))
+  if (ctx.value('index-name')) return runInspect(true)
 }
 
 function vectors(ctx) {

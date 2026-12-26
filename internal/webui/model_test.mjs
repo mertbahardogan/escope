@@ -11,7 +11,7 @@ import {overview, aggregate, sampleClusters, comparison} from './static/overview
 import {mappedAnalysis} from './static/index-tools.js'
 import {graphLayout,clusterLayout,clusterVertex,defaultFilters,spokes,heatScale} from './static/graph.js'
 
-const now = Date.UTC(2026, 0, 1)
+const now = Date.now() - 60 * 60 * 1000
 
 test('connects nodes, indices and copies, including missing replicas', () => {
   const data = model(snapshot(1, now))

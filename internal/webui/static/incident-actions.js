@@ -1,4 +1,4 @@
-import {esc,getIncludeSystem,setIncludeSystem} from './ui.js'
+import {esc,getIncludeSystem,setIncludeSystem,copyText} from './ui.js'
 import {action,box,choose,field,group,options,stats} from './workbench.js'
 
 const actions = [
@@ -15,12 +15,14 @@ function previewPayload(key, rawValue) {
 }
 
 export async function incidentActions(ctx) {
-  const {entry,content,el,on,call,tell,index}=ctx
+  const {entry,content,el,on,call,tell,index,selection,changed}=ctx
   const indices = entry.data?.indices || []
   const sysMap = entry.data?.cluster.raw.SystemIndices || {}
   const isSys = name => sysMap[name] === true || String(name || '').startsWith('.')
   let includeSystem = getIncludeSystem()
   let currentSettings = null
+  let loadedFor = ''
+  let requestSeq = 0
 
   const getTargets = () => {
     const filtered = includeSystem ? indices : indices.filter(i => !isSys(i.name))
@@ -30,17 +32,20 @@ export async function incidentActions(ctx) {
   }
 
   const initial = getTargets()
-  const defaultIdx = index || initial.names[0] || ''
+  const requestedIdx = index || selection?.index || ''
+  const defaultIdx = requestedIdx ? (initial.targets.includes(requestedIdx) ? requestedIdx : '') : (initial.names[0] || '')
+  const selectOptions = list => [['', 'Select an index…'], ...list.map(t => [t, t])]
 
   content.innerHTML = `<div class="incident-grid">
     <div class="incident-left">
       ${box('Live index action',
         group(
-          choose('inc-index','Index or alias',initial.targets.map(t=>[t,t]),defaultIdx),
+          choose('inc-index','Index or alias',selectOptions(initial.targets),defaultIdx),
           `<button type="button" id="inc-sys-toggle" class="control sys-toggle" aria-pressed="${includeSystem}"><span class="sys-dot" aria-hidden="true"></span>Include system indices</button>` +
           action('inc-load','Load current')
         ) +
         `<div id="inc-current"></div>` +
+        `<div id="inc-backing"></div>` +
         group(choose('inc-setting','Action',actions.map(([k,label])=>[k,label]),'index.number_of_replicas')) +
         `<p id="inc-help" class="dv-note"></p>` +
         `<div id="inc-value-wrap"></div>` +
@@ -58,9 +63,14 @@ export async function incidentActions(ctx) {
   </div>`
 
   const sysToggle = el('inc-sys-toggle')
+  const indexSel = el('inc-index')
   const settingSel = el('inc-setting')
   const confirmBox = el('inc-confirm')
   const applyBtn = content.querySelector('[data-action="inc-apply"]')
+
+  if (requestedIdx && !defaultIdx) {
+    tell(`Requested target "${requestedIdx}" is not available under the current filter. Select an index explicitly.`, true)
+  }
 
   const currentValueFor = key => {
     if (!currentSettings) return '—'
@@ -71,14 +81,24 @@ export async function incidentActions(ctx) {
 
   const getNewValue = () => el('inc-new-value')?.value.trim() ?? ''
 
+  function clearTargetState() {
+    currentSettings = null
+    loadedFor = ''
+    el('inc-current').innerHTML = ''
+    el('inc-backing').innerHTML = ''
+    el('inc-result').innerHTML = ''
+    confirmBox.checked = false
+  }
+
   function updatePreview() {
-    const idx = ctx.value('inc-index') || '<index>'
+    const idx = ctx.value('inc-index')
     const key = settingSel.value
     const payload = previewPayload(key, getNewValue())
     const jsonText = JSON.stringify(payload, null, 2)
-    el('inc-endpoint').textContent = `PUT /${idx}/_settings`
+    el('inc-endpoint').textContent = `PUT /${idx || '<index>'}/_settings`
     el('inc-preview').textContent = jsonText
-    applyBtn.disabled = !confirmBox.checked || !ctx.value('inc-index')
+    const ready = Boolean(idx && currentSettings && loadedFor === idx && confirmBox.checked)
+    applyBtn.disabled = !ready
   }
 
   function renderValueInput() {
@@ -93,27 +113,52 @@ export async function incidentActions(ctx) {
       wrap.innerHTML = group(field('inc-new-value',`New value (current: ${cur})`,cur !== '—' ? cur : '1s','placeholder="-1, 1s, 5s, 30s"'))
     }
     const input = el('inc-new-value')
-    input.addEventListener('input', updatePreview)
-    input.addEventListener('change', updatePreview)
+    const onValueChange = () => {
+      confirmBox.checked = false
+      updatePreview()
+    }
+    input.addEventListener('input', onValueChange)
+    input.addEventListener('change', onValueChange)
     confirmBox.checked = false
     updatePreview()
   }
 
+  function renderBacking(settings) {
+    const backing = settings?.backing_indices || []
+    if (!settings?.is_alias && backing.length <= 1) {
+      el('inc-backing').innerHTML = ''
+      return
+    }
+    const rows = backing.map(b => `<tr><td>${esc(b.index)}</td><td>${esc(b.number_of_replicas)}</td><td>${esc(b.refresh_interval)}</td></tr>`).join('')
+    el('inc-backing').innerHTML = `<div class="inc-alias-note"><strong>Alias affects ${backing.length} index${backing.length === 1 ? '' : 'es'}:</strong><div class="table-wrap key-table"><table><thead><tr><th>Backing index</th><th>Replicas</th><th>Refresh</th></tr></thead><tbody>${rows}</tbody></table></div></div>`
+  }
+
   async function loadCurrent() {
+    const seq = ++requestSeq
     const Index = ctx.value('inc-index')
+    clearTargetState()
+    updatePreview()
     if (!Index) {
-      currentSettings = null
-      el('inc-current').innerHTML = ''
       renderValueInput()
       return
     }
-    currentSettings = await call('incident-settings', {Index})
-    if (Index !== ctx.value('inc-index')) return
-    el('inc-current').innerHTML = stats([
-      ['Replicas', currentSettings.number_of_replicas],
-      ['Refresh', currentSettings.refresh_interval]
-    ])
-    renderValueInput()
+    try {
+      const loaded = await call('incident-settings', {Index})
+      if (seq !== requestSeq || Index !== ctx.value('inc-index')) return
+      currentSettings = loaded
+      loadedFor = Index
+      el('inc-current').innerHTML = stats([
+        ['Replicas', currentSettings.number_of_replicas],
+        ['Refresh', currentSettings.refresh_interval]
+      ])
+      renderBacking(currentSettings)
+      renderValueInput()
+    } catch (err) {
+      if (seq !== requestSeq || Index !== ctx.value('inc-index')) return
+      clearTargetState()
+      renderValueInput()
+      throw err
+    }
   }
 
   sysToggle.onclick = () => {
@@ -122,21 +167,31 @@ export async function incidentActions(ctx) {
     sysToggle.setAttribute('aria-pressed', String(includeSystem))
     const list = getTargets().targets
     const prev = ctx.value('inc-index')
-    el('inc-index').innerHTML = options(list.map(t=>[t,t]), list.includes(prev) ? prev : list[0])
+    const keep = list.includes(prev) ? prev : ''
+    indexSel.innerHTML = options(selectOptions(list), keep)
+    if (selection) {
+      selection.index = keep
+      changed?.()
+    }
     ctx.run(loadCurrent)
   }
 
   settingSel.onchange = renderValueInput
   confirmBox.onchange = updatePreview
-  el('inc-index').onchange = () => {
+  indexSel.onchange = () => {
+    const next = ctx.value('inc-index')
+    if (selection) {
+      selection.index = next
+      changed?.()
+    }
+    clearTargetState()
     updatePreview()
     ctx.run(loadCurrent)
   }
-  el('inc-copy').onclick = () => {
-    if (navigator.clipboard) {
-      const text = `${el('inc-endpoint').textContent}\n${el('inc-preview').textContent}`
-      navigator.clipboard.writeText(text).then(() => tell('Request copied to clipboard.'))
-    }
+  el('inc-copy').onclick = async () => {
+    const text = `${el('inc-endpoint').textContent}\n${el('inc-preview').textContent}`
+    const ok = await copyText(text)
+    tell(ok ? 'Request copied to clipboard.' : 'Clipboard unavailable — select and copy the JSON manually.', !ok)
   }
 
   on('inc-load', loadCurrent)
@@ -144,14 +199,33 @@ export async function incidentActions(ctx) {
     const Index = ctx.value('inc-index')
     const Field = settingSel.value
     const Value = getNewValue()
-    if (!Index) throw Error('Enter an index or alias.')
+    if (!Index || !currentSettings || loadedFor !== Index) throw Error('Load current settings for this target first.')
     if (!confirmBox.checked) throw Error('Check the confirmation box before applying.')
-    const res = await call('incident-apply', {Index, Field, Value, Confirm: true})
+    const Fields = (currentSettings.backing_indices || []).map(b => b.index)
+    const res = await call('incident-apply', {Index, Field, Value, Fields, Confirm: true})
     el('inc-result').innerHTML = `<pre class="inc-preview inc-response">${esc(JSON.stringify(res, null, 2))}</pre>`
-    tell(`Updated ${Field} = ${Value} on ${Index}.`)
-    await loadCurrent()
+    if (res.acknowledged === true) {
+      tell(`Updated ${Field} = ${Value} on ${Index}.`)
+    } else if (res.outcome === 'not_acknowledged') {
+      tell(`Update was not acknowledged by Elasticsearch for ${Index}.`, true)
+    } else {
+      tell(res.message || `Update outcome is uncertain for ${Index}; verify current settings.`, true)
+    }
+    if (res.settings) {
+      currentSettings = res.settings
+      loadedFor = Index
+      el('inc-current').innerHTML = stats([
+        ['Replicas', currentSettings.number_of_replicas],
+        ['Refresh', currentSettings.refresh_interval]
+      ])
+      renderBacking(currentSettings)
+      confirmBox.checked = false
+      updatePreview()
+    } else {
+      await loadCurrent()
+    }
   })
 
   renderValueInput()
-  if (defaultIdx) await loadCurrent()
+  if (defaultIdx) return loadCurrent()
 }

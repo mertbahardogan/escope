@@ -61,9 +61,33 @@ let includeSystemState = false
 export const getIncludeSystem = () => includeSystemState
 export function setIncludeSystem(value) {
   includeSystemState = Boolean(value)
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('escope:system-toggle', {detail: includeSystemState}))
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof window.CustomEvent === 'function') {
+    window.dispatchEvent(new window.CustomEvent('escope:system-toggle', {detail: includeSystemState}))
   }
+}
+
+export async function copyText(text) {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {}
+  try {
+    if (typeof document !== 'undefined' && document.body && typeof document.execCommand === 'function') {
+      const area = document.createElement('textarea')
+      area.value = text
+      area.setAttribute('readonly', '')
+      area.style.position = 'fixed'
+      area.style.opacity = '0'
+      document.body.appendChild(area)
+      area.select()
+      const ok = document.execCommand('copy')
+      document.body.removeChild(area)
+      return Boolean(ok)
+    }
+  } catch {}
+  return false
 }
 
 export const select = (label, options, value, compact) => `${compact?

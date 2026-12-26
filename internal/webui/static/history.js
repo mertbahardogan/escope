@@ -13,9 +13,11 @@ const keys=['cpu','cpuAvg','cachePeak','heap','memory','disk','search','indexing
 const ranges=[['0','All samples'],['5','5 minutes'],['30','30 minutes'],['60','1 hour'],['360','6 hours']]
 const minute=60000
 
+const extraPointKeys=['cpuNode','heapPeak','heapNode','diskPeak','diskNode','gcPressureNode']
+
 function compact(entry) {
   const {point,cluster}=entry.data
-  const sample=Object.fromEntries(['at',...keys,'cacheNode'].map(k=>[k,point[k]]))
+  const sample=Object.fromEntries(['at',...keys,'cacheNode',...extraPointKeys].map(k=>[k,point[k]]))
   const slots=new Map(entry.historyNodes.map(([id],i)=>[id,i]))
   if (entry.error) sample.afterOutage=true
   sample.cacheValues=[]
@@ -263,12 +265,16 @@ export function history(ctx) {
     if (gc && id || combined) samples=jvmSamples(entry,points,id)
     nodeSamples=combined?samples:null
     const storedCount=entry.history?.length || 0
+    const firstAt=entry.history?.[0]?.at
+    const lastAt=entry.history?.at(-1)?.at
+    const spanMin=firstAt && lastAt && lastAt>firstAt ? Math.max(1,Math.round((lastAt-firstAt)/minute)) : 0
+    const spanText=spanMin?` · ~${spanMin>=60?Math.round(spanMin/6)/10+'h':spanMin+'m'} window`:''
     el('retention').hidden=false
     el('retention').textContent=entry.temporary
-      ? `Tab-only · ${storedCount} samples (max 24h)`
-      : `24h retention · ${storedCount} samples in browser (last ${historyLimit} used for forecasts & queries).`
+      ? `Tab-only · ${storedCount} samples (max 24h / ${limit} samples)`
+      : `24h max retention (${limit} sample cap) · ${storedCount} saved${spanText} (last ${historyLimit} used for forecasts & queries).`
     const forecasts=new Map(entry.data.nodes.map(n=>[n.raw.ID,n.forecast]))
-    mountChart(el('timeline'),key,samples,id?'node':'cluster',id?forecasts.get(id):entry.data.cluster.forecast,picker.selectedOptions[0]?.textContent || 'Node',selection,ctx.changed,entry)
+    mountChart(el('timeline'),key,samples,id?'node':'cluster',id?forecasts.get(id):entry.data.cluster.forecast,picker.selectedOptions[0]?.textContent || 'Node',selection,ctx.changed,entry,false)
     el('trends').innerHTML=cache?trends(nodes,points,id,forecasts):''
     if (combined) {
       const rows=samples.map(p=>[quantity(p.at,n=>new Date(n).toLocaleString()),

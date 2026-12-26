@@ -1,4 +1,4 @@
-import {$, icon, esc, title, select, time, getIncludeSystem, setIncludeSystem} from './ui.js'
+import {$, icon, esc, title, select, time, getIncludeSystem, setIncludeSystem, copyText} from './ui.js'
 import {model, sameCluster, updateThreads, applyForecast, trackIssues, visibleIssues, missingMetrics, measures, vectorCacheMetric, roles, historyLimit, healthLabels} from './model.js'
 import {drawGraph, drawOverview, initGraph, fit, defaultFilters} from './graph.js'
 import {details} from './details.js'
@@ -791,12 +791,11 @@ document.addEventListener('click', e => {
   if (d.queryAt) return openTool('history',{series:'jvm',historyNode:d.queryNode,sampleAt:Number(d.queryAt),fingerprint:d.match,minCPU:selection.minCPU,groupBy:selection.groupBy})
   if (b.hasAttribute('data-copy-incident') && data) {
     const md=formatIncidentMarkdown(data,selection)
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(md).then(()=>{
-        b.textContent='Copied!'
-        setTimeout(()=>{if (b.isConnected) b.textContent='Copy summary'},1500)
-      })
-    }
+    copyText(md).then(ok=>{
+      if (!b.isConnected) return
+      b.textContent=ok?'Copied!':'Copy failed'
+      setTimeout(()=>{if (b.isConnected) b.textContent='Copy summary'},1500)
+    })
     return
   }
   if (b.hasAttribute('data-back')) {
@@ -834,7 +833,7 @@ document.addEventListener('click', e => {
   if ('home' in d) navigate('topology','cluster')
   if ('back' in d) back()
   if (d.table) {
-    grid=defaultTable(d.table)
+    grid={...defaultTable(d.table),scope:getIncludeSystem()?'all':'user'}
     if ('unassigned' in d) grid.query='UNASSIGNED'
     navigate('metrics')
   }
@@ -890,7 +889,7 @@ document.addEventListener('keydown', e => {
     if (k==='1') return navigate('topology')
     if (k==='2') return navigate('metrics')
     if (k==='3') return navigate('issues')
-    if (k==='4' && !isOverview()) return navigate('tools')
+    if (k==='4' && !isOverview()) return openTool()
     if (k==='r') return refresh()
     if (k==='s') {
       const next=!getIncludeSystem()

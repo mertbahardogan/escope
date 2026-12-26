@@ -13,9 +13,11 @@ const keys=['cpu','cpuAvg','cachePeak','heap','memory','disk','search','indexing
 const ranges=[['0','All samples'],['5','5 minutes'],['30','30 minutes'],['60','1 hour'],['360','6 hours']]
 const minute=60000
 
+const extraPointKeys=['cpuNode','heapPeak','heapNode','diskPeak','diskNode','gcPressureNode']
+
 function compact(entry) {
   const {point,cluster}=entry.data
-  const sample=Object.fromEntries(['at',...keys,'cacheNode'].map(k=>[k,point[k]]))
+  const sample=Object.fromEntries(['at',...keys,'cacheNode',...extraPointKeys].map(k=>[k,point[k]]))
   const slots=new Map(entry.historyNodes.map(([id],i)=>[id,i]))
   if (entry.error) sample.afterOutage=true
   sample.cacheValues=[]
@@ -44,6 +46,15 @@ function compact(entry) {
   return sample
 }
 
+const retentionMS = 24 * 60 * 60 * 1000
+const prune24h = samples => {
+  const valid = samples.filter(p => Number.isFinite(p?.at))
+  if (!valid.length) return []
+  const newest = valid.reduce((max, p) => p.at > max ? p.at : max, valid[0].at)
+  const cutoff = newest - retentionMS
+  return valid.filter(p => p.at >= cutoff)
+}
+
 export function remember(entry) {
   const {ClusterUUID,Health}=entry.data.cluster.raw
   const prefix='escope.history.'
@@ -64,11 +75,12 @@ export function remember(entry) {
       if (Array.isArray(stored?.sources) && stored.sources.every(row=>Array.isArray(row) && row.length===4 && row.every(v=>typeof v==='string'))) entry.pressureSources=stored.sources
       if (Array.isArray(stored?.pressureState)) entry.pressureState=stored.pressureState.map(row=>Array.isArray(row) && row.length===4 && row.every(v=>v===null || Number.isFinite(v))?row:null)
       const samples=Array.isArray(stored)?stored:stored?.samples
-      if (Array.isArray(samples)) entry.history=samples.filter(p=>Number.isFinite(p?.at)).slice(-limit)
+      if (Array.isArray(samples)) entry.history=prune24h(samples).slice(-limit)
         .map(p=>Object.hasOwn(p,'cpuAvg') ? p : {...p,cpu:null,cpuAvg:p.cpu ?? null})
     } catch {}
   }
   entry.history.push(compact(entry))
+  entry.history=prune24h(entry.history)
   if (entry.history.length>limit) entry.history.shift()
   persist(entry)
   if (migrate && !entry.temporary) {
@@ -255,10 +267,17 @@ export function history(ctx) {
     if (cache) samples=cacheSamples(entry,points,id)
     if (gc && id || combined) samples=jvmSamples(entry,points,id)
     nodeSamples=combined?samples:null
-    el('retention').hidden=!entry.temporary
-    el('retention').textContent=entry.temporary?'Browser storage unavailable. History stays in this tab.':''
+    const storedCount=entry.history?.length || 0
+    const firstAt=entry.history?.[0]?.at
+    const lastAt=entry.history?.at(-1)?.at
+    const spanMin=firstAt && lastAt && lastAt>firstAt ? Math.max(1,Math.round((lastAt-firstAt)/minute)) : 0
+    const spanText=spanMin?` · ~${spanMin>=60?Math.round(spanMin/6)/10+'h':spanMin+'m'} window`:''
+    el('retention').hidden=false
+    el('retention').textContent=entry.temporary
+      ? `Tab-only · ${storedCount} samples (max 24h / ${limit} samples)`
+      : `24h max retention (${limit} sample cap) · ${storedCount} saved${spanText} (last ${historyLimit} used for forecasts & queries).`
     const forecasts=new Map(entry.data.nodes.map(n=>[n.raw.ID,n.forecast]))
-    mountChart(el('timeline'),key,samples,id?'node':'cluster',id?forecasts.get(id):entry.data.cluster.forecast,picker.selectedOptions[0]?.textContent || 'Node',selection,ctx.changed,entry)
+    mountChart(el('timeline'),key,samples,id?'node':'cluster',id?forecasts.get(id):entry.data.cluster.forecast,picker.selectedOptions[0]?.textContent || 'Node',selection,ctx.changed,entry,false)
     el('trends').innerHTML=cache?trends(nodes,points,id,forecasts):''
     if (combined) {
       const rows=samples.map(p=>[quantity(p.at,n=>new Date(n).toLocaleString()),

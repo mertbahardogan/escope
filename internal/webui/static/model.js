@@ -268,8 +268,50 @@ export const issueOrder=(a,b)=>Number(!!a.panel)-Number(!!b.panel) ||
   healthPriority.indexOf(issueTone(a))-healthPriority.indexOf(issueTone(b)) ||
   (a.rank ?? priority.other)-(b.rank ?? priority.other) || (b.excess ?? 0)-(a.excess ?? 0)
 
+const spikeMinRate = 5
+const spikeMinBaseline = 1
+const spikeFactor = 2.5
+
+function detectRateSpikes(entry) {
+  const {data} = entry
+  if (!data?.point || !Array.isArray(entry.history)) return
+  data.issues = data.issues.filter(i => !i.rateSpike)
+  data.cluster.issues = (data.cluster.issues || []).filter(i => !i.rateSpike)
+  const prior = entry.history.filter(p => p.at < data.point.at).slice(-10)
+  if (prior.length < 2) return
+  const checks = [
+    ['search', 'Sudden search rate spike', 'Check Recurring queries for new heavy searches and monitor node CPU, query latency, and caches.'],
+    ['indexing', 'Sudden indexing rate spike', 'Check bulk writers and segment count. Consider temporarily raising refresh_interval in Incident actions.']
+  ]
+  for (const [key, label, advice] of checks) {
+    const current = data.point[key]
+    if (!Number.isFinite(current) || current < spikeMinRate) continue
+    const samples = prior.map(p => p[key]).filter(v => Number.isFinite(v) && v >= 0)
+    if (samples.length < 2) continue
+    const baseline = samples.reduce((sum, v) => sum + v, 0) / samples.length
+    if (baseline < spikeMinBaseline || current / baseline < spikeFactor) continue
+    const ratio = current / baseline
+    const issue = {
+      target: data.cluster,
+      label,
+      detail: `${unit(current, ' /s')} vs baseline ${unit(baseline, ' /s')} (${number(ratio, 1)}×)`,
+      advice,
+      critical: ratio >= 5,
+      rateSpike: true,
+      brief: `${key === 'search' ? 'Search' : 'Index'} ${number(ratio, 1)}× spike`,
+      rank: priority.slow,
+      excess: ratio
+    }
+    data.issues.push(issue)
+    data.cluster.issues.push(issue)
+  }
+  data.issues.sort(issueOrder)
+  data.cluster.issues.sort(issueOrder)
+}
+
 export function trackIssues(entry) {
   const {data}=entry
+  detectRateSpikes(entry)
   const complete=!entry.error && !data.cluster.raw.Health.TimedOut && !missingMetrics(data.cluster.raw).length && !data.threadError
   const previous=complete && entry.lastIssues
   const next=new Set()

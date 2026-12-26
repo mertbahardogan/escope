@@ -80,11 +80,20 @@ export function charts(points, scope, includeCache=false, jvm=[]) {
     const change=Number.isFinite(before) && Number.isFinite(point[key]) ? point[key]-before : 0
     const delta=Number(change.toFixed(2))
     const diff=delta?(delta>0?'+':'')+number(delta,2)+(limit!=null?' pp':''):''
+    const deltaTone=delta>0 && tone?'up-warn':delta>0?'up':delta<0?'down':''
+    const sourceMetric=key.endsWith('Peak')?key.slice(0,-'Peak'.length):key==='cpu'?'cpu':''
+    const peakNode=sourceMetric?(point[sourceMetric+'Node'] || point[sourceMetric+'Cluster'] || ''):''
     const trend=points.length>1 && points.some(p=>Number.isFinite(p[key]) && p[key]!==point[key]) && Number.isFinite(point[key]) ? sparkline(key,points) : ''
-    const avg = key==='cpu' && point.cpuAvg!=null ? ' · Avg CPU '+percent(point.cpuAvg) : ''
-    return `<button class="chart${tone==='red'?' metric-high':tone?' metric-warn':''}" data-chart="${key}" title="View ${label} history${avg}${threshold}${diff?' · '+diff+' since last sample':''}">
+    const avg = key==='cpu' && point.cpuAvg!=null ? 'Avg '+percent(point.cpuAvg) : ''
+    const metaParts=[
+      diff?`<b class="chart-delta ${deltaTone}">${esc(diff)}</b>`:'',
+      limit!=null?`Limit ${percent(limit)}`:avg,
+      peakNode?`<em class="chart-source" title="${esc(peakNode)}">${esc(peakNode)}</em>`:''
+    ].filter(Boolean)
+    return `<button class="chart${tone==='red'?' metric-high':tone?' metric-warn':''}" data-chart="${key}" title="Inspect ${label} history${avg?' · '+avg:''}${threshold}${diff?' · '+diff+' since last sample':''}">
       <span>${label}${tone?icon(tone==='red'?'critical':'issues',16):icon('arrow',16)}</span>
-      <div class="chart-value"><strong>${esc(value).replace(' /s','<small> /s</small>')}</strong>${trend}</div></button>`
+      <div class="chart-value"><strong>${esc(value).replace(' /s','<small> /s</small>')}</strong>${trend}</div>
+      ${metaParts.length?`<div class="chart-meta">${metaParts.join('')}</div>`:''}</button>`
   }).join('')
 }
 
@@ -103,6 +112,8 @@ export function largeChart(key, points, scope, forecast) {
   const valid = points.filter(p => Number.isFinite(p[key]))
   if (!valid.length) return `<h2>${label}</h2>${prediction}<p>No samples for this metric yet.</p>`
   const values = valid.map(p => p[key])
+  const minVal = Math.min(...values)
+  const avgVal = values.reduce((sum,v)=>sum+v,0) / values.length
   const peak=valid.reduce((a,b)=>a[key]>b[key]?a:b)
   const ceiling=metricLimit(key,points.at(-1).thresholds)
   const over=cache ? values.filter(v=>v>cacheLimit).length : valid.filter(p=>chartTone(key,p)).length
@@ -110,23 +121,71 @@ export function largeChart(key, points, scope, forecast) {
   const breaches=Number.isFinite(critical)?`<p><span class="measure yellow">Warning ${percent(ceiling)}</span> · <span class="measure red">Critical ${percent(critical)}</span> · ${sampleCount(over)} flagged</p>`:!cache && ceiling!=null?`<p>Current limit ${percent(ceiling)} · <span class="${over?'measure '+plotTone(key):''}">${sampleCount(over)} flagged</span></p>`:''
   const detail=cache ? `<p>Peak ${esc(reading(key,peak))} · <span class="${over?'over-budget':''}">${over} over 100%</span></p>` : ''
   const last=points.at(-1)
-  return `<h2>${label}</h2><p>${sampleCount(values.length)} · Min ${esc(format(Math.min(...values)))}${cache?'':' · Max '+esc(format(peak[key]))}</p>${detail}${breaches}${prediction}
-    <div class="large ${color}"><output class="measure ${chartTone(key,last)}">${esc(reading(key,last))}</output>
+  const sourceMetric=key.endsWith('Peak')?key.slice(0,-'Peak'.length):key==='cpu'?'cpu':''
+  const peakSource=sourceMetric?(peak[sourceMetric+'Node'] || peak[sourceMetric+'Cluster'] || ''):''
+  const summaryStats=`<div class="facts chart-facts">
+    <div><small>Latest</small><b>${esc(format(last[key]))}</b></div>
+    <div><small>Min</small><b>${esc(format(minVal))}</b></div>
+    <div><small>Average</small><b>${esc(format(avgVal))}</b></div>
+    <div><small>Peak${peakSource?' · '+esc(peakSource):''}</small><b>${esc(format(peak[key]))}</b></div>
+  </div>`
+  const recentRows=valid.slice(-6).reverse().map((p,idx,arr)=>{
+    const prev=arr[idx+1]
+    const d=prev?Number((p[key]-prev[key]).toFixed(2)):0
+    const dText=prev && d?(d>0?'+':'')+number(d,2)+(ceiling!=null?' pp':''):'—'
+    const src=sourceMetric?(p[sourceMetric+'Node'] || p[sourceMetric+'Cluster'] || '—'):'Cluster'
+    const tone=chartTone(key,p)
+    return `<tr><td>${time(p.at)}</td><td class="${tone?'measure '+tone:''}">${esc(format(p[key]))}</td><td>${esc(dText)}</td><td>${esc(src)}</td></tr>`
+  }).join('')
+  const recentTable=`<div class="chart-recent"><div class="chart-recent-head">Recent samples (${sampleCount(values.length)} total) · 24h retention</div>
+    <div class="table-wrap key-table"><table><thead><tr><th>Time</th><th>Value</th><th>Delta</th><th>Source</th></tr></thead><tbody>${recentRows}</tbody></table></div></div>`
+  const plotHTML=valid.length<2
+    ? `<p class="chart-waiting">Collecting samples — at least 2 readings are needed to draw the chart.</p>`
+    : `<div class="large ${color}"><output class="measure ${chartTone(key,last)}">${esc(reading(key,last))}</output>
       <div id="plot" tabindex="0" role="slider" aria-label="${label} samples" aria-valuemin="1" aria-valuemax="${points.length}" aria-valuenow="${points.length}" aria-valuetext="${esc(reading(key,last))}">${sparkline(key,points,true)}<i></i></div></div>
     <div class="ticks"><span>${time(points[0].at)}</span><span>${time(last.at)}</span></div>`
+  return `<div class="chart-head"><h2>${label}</h2><label class="control chart-range">${select('Time range',{'0':'All (24h)','5':'Last 5m','15':'Last 15m','60':'Last 1h','360':'Last 6h','1440':'Last 24h'},'0')}</label></div>${summaryStats}${detail}${breaches}${prediction}${plotHTML}${recentTable}`
 }
 
-export function mountChart(root,key,points,scope,forecast,node,state={},changed=()=>{},entry) {
+export function mountChart(root,key,points,scope,forecast,node,state={},changed=()=>{},entry,showRange=true) {
   const active=document.activeElement
   const scroll=root.querySelector('.query-rows')?.scrollTop
   const focused=active?.id==='plot' && root.contains(active)
   const jvm=key==='jvm'
   const inspected=jvm?state.sampleAt:focused && active.dataset.at
-  root.innerHTML=jvm?jvmChart(points,node):largeChart(key,points,scope,forecast)
+  const rangeKey=!jvm && showRange && state.chartRange || '0'
+  const cutoff=Number(rangeKey)>0?Date.now()-Number(rangeKey)*60000:0
+  const hasStoredMetric=!jvm && showRange && scope==='cluster' && Array.isArray(entry?.history) &&
+    entry.history.length>=points.length && entry.history.some(p=>Number.isFinite(p?.[key]))
+  const sourcePoints=hasStoredMetric
+    ? entry.history.map(p=>({...p,thresholds:points.at(-1)?.thresholds}))
+    : points
+  const activePoints=cutoff?sourcePoints.filter(p=>p.at>=cutoff):sourcePoints
+  if (jvm) {
+    root.innerHTML=jvmChart(points,node)
+  } else if (!activePoints.length) {
+    root.innerHTML=`<div class="chart-head"><h2>${esc(chartLabel(key,scope))}</h2>${showRange?`<label class="control chart-range">${select('Time range',{'0':'All (24h)','5':'Last 5m','15':'Last 15m','60':'Last 1h','360':'Last 6h','1440':'Last 24h'},rangeKey)}</label>`:''}</div><p class="chart-waiting">No samples in this time range.</p>`
+  } else {
+    root.innerHTML=largeChart(key,activePoints,scope,forecast)
+    if (!showRange) root.querySelector('.chart-range')?.remove()
+  }
+  const rangeSel=root.querySelector('.chart-range select')
+  if (rangeSel) {
+    rangeSel.value=rangeKey
+    const host=root.querySelector('.chart-range')
+    if (rangeSel.selectedOptions[0] && host?.firstChild?.nodeType===3) {
+      host.firstChild.textContent=rangeSel.selectedOptions[0].textContent
+    }
+    rangeSel.onchange=()=>{
+      state.chartRange=rangeSel.value
+      mountChart(root,key,points,scope,forecast,node,state,changed,entry,showRange)
+    }
+  }
   const plot=root.querySelector('#plot')
-  if (!plot) return
-  const start=points[0].at, duration=points.at(-1).at-start
-  const end=points.length-1
+  if (!plot || !activePoints.length) return
+  const start=activePoints[0].at, duration=activePoints.at(-1).at-start
+  const end=activePoints.length-1
+  points=activePoints
   let selected=end
   function show(i,pin=false) {
     selected=Math.max(0,Math.min(i,end))
@@ -262,9 +321,14 @@ export function table(m, state) {
   const columns = tables[state.tab]
   const render=(key,row)=>cell(key,columns[key](row),row,m.cluster.raw.Thresholds)
   let rows = m[state.tab]
-  if (state.scope && state.scope!=='all' && state.tab!=='nodes') {
+  if (state.tab !== 'nodes') {
     const systems=m.cluster.raw.SystemIndices
-    rows=rows.filter(r=>(systems?.[r.index?.name ?? r.name]===true)===(state.scope==='system'))
+    const isSys=r=>{
+      const name=r.index?.name ?? r.name
+      return systems?.[name]===true || String(name || '').startsWith('.')
+    }
+    if (state.scope==='system') rows=rows.filter(isSys)
+    else if (state.scope!=='all') rows=rows.filter(r=>!isSys(r))
   }
   if (state.query) rows = rows.filter(r => Object.values(columns).some(fn => String(fn(r) ?? '').toLowerCase().includes(state.query.toLowerCase())))
   if (state.sort) {
@@ -295,9 +359,25 @@ export function table(m, state) {
 }
 
 export function explorer(m, points, state) {
+  const systems=m.cluster.raw.SystemIndices
+  const isSys=r=>{
+    const name=r.index?.name ?? r.name
+    return systems?.[name]===true || String(name || '').startsWith('.')
+  }
+  const includeSys=state.scope==='all'
+  const tabCount=k=>{
+    if (!m[k]) return null
+    if (!['indices','shards'].includes(k)) return m[k].length
+    if (state.scope==='system') return m[k].filter(isSys).length
+    return includeSys?m[k].length:m[k].filter(r=>!isSys(r)).length
+  }
   return `<h1>Metrics</h1><div class="charts">${charts(points,'overview')}</div>
-    <div class="tabs">${metricTabs.map(k => `<button class="${state.tab === k ? 'active' : ''}" aria-pressed="${state.tab===k}" data-table="${k}">${title(k)}${m[k] ? `<span> · ${number(m[k].length)}</span>` : ''}</button>`).join('')}
-    ${['indices','shards'].includes(state.tab) ? `<label id="index-scope" class="control">${select('Index scope',{all:'All indices',user:'User indices',system:'System indices'},state.scope)}</label>` : ''}
+    <div class="tabs">${metricTabs.map(k => {
+      const n=tabCount(k)
+      return `<button class="${state.tab === k ? 'active' : ''}" aria-pressed="${state.tab===k}" data-table="${k}">${title(k)}${n!=null ? `<span> · ${number(n)}</span>` : ''}</button>`
+    }).join('')}
+    ${['indices','shards'].includes(state.tab) ? `<button type="button" id="index-scope" class="control sys-toggle" aria-pressed="${includeSys}"><span class="sys-dot" aria-hidden="true"></span>Include system indices</button>` : ''}
+    ${['nodes','shards'].includes(state.tab) ? `<button type="button" class="control dist-jump" data-tool="distribution">Distribution map</button>` : ''}
     ${state.tab === 'overview' ? '' : `<input type="search" id="table-query" aria-label="Filter table" placeholder="Filter ${state.tab==='caches'?'nodes':state.tab}..." value="${esc(state.query)}">`}</div>
     <div id="table">${table(m,state)}</div>`
 }

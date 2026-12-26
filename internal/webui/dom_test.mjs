@@ -187,6 +187,7 @@ test('diagnostics distinguish active replicas from unassigned copies and expose 
   await action('monitor')
   assert.match(text('#trends'),/Check complete/)
   await tool('distribution')
+  await click('#dist-sys-toggle')
   await change('#copies','Replica')
   assert.match(text('#matrix tbody'),/orders/)
   assert.equal(text('#matrix tbody td:nth-child(3)'),'1')

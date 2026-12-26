@@ -57,6 +57,39 @@ export const time = ms => new Date(ms).toLocaleTimeString('en-GB')
 export const sampleCount = n => n+' sample'+(n===1?'':'s')
 export const title = s => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase()
 export const badge = (s, label = s) => `<span class="badge ${esc(s)}"><i></i>${esc(title(label || 'unknown'))}</span>`
+let includeSystemState = false
+export const getIncludeSystem = () => includeSystemState
+export function setIncludeSystem(value) {
+  includeSystemState = Boolean(value)
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof window.CustomEvent === 'function') {
+    window.dispatchEvent(new window.CustomEvent('escope:system-toggle', {detail: includeSystemState}))
+  }
+}
+
+export async function copyText(text) {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {}
+  try {
+    if (typeof document !== 'undefined' && document.body && typeof document.execCommand === 'function') {
+      const area = document.createElement('textarea')
+      area.value = text
+      area.setAttribute('readonly', '')
+      area.style.position = 'fixed'
+      area.style.opacity = '0'
+      document.body.appendChild(area)
+      area.select()
+      const ok = document.execCommand('copy')
+      document.body.removeChild(area)
+      return Boolean(ok)
+    }
+  } catch {}
+  return false
+}
+
 export const select = (label, options, value, compact) => `${compact?
   `<span class="select-label">${esc(options[value])}</span><span class="select-compact">${esc(compact)}</span>`:
   esc(options[value])}${icon('down', 15)}

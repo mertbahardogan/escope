@@ -81,7 +81,7 @@ export function overview(entries,includeCache=false) {
     const cacheNodes=active?data.nodes.filter(n=>n.cacheAlert):[]
     return {alias,label,id,status,topIssue,pressure:active?data.cluster.pressure:null,health:active?data.cluster.raw.Health:null,forecast:active?data.cluster.forecast:null,cacheNodes:cacheNodes.length,searchShort:cacheNodes.some(n=>n.cacheAlert.critical),
       hotNodes:active?data.nodes.filter(n=>n.hot).length:0,issueCount:includeCache?findings.length:operational.length, nodes:active ? data.cluster.raw.Health.NumberOfNodes : null,
-      name:active ? data.cluster.raw.Health.ClusterName : '', stats:active ? data.cluster.raw.Stats : null, point:active ? data.point : null}
+      name:active ? data.cluster.raw.Health.ClusterName : '', uuid:active ? (data.cluster.raw.ClusterUUID || '') : '', stats:active ? data.cluster.raw.Stats : null, point:active ? data.point : null}
   })
   issues.sort(issueOrder)
   const nodes = clusters.reduce((sum,c) => sum + c.nodes,0)
@@ -95,11 +95,15 @@ export function overviewPanel(m,filter='') {
   const issues=visibleIssues(m,m.includeCache)
   const groups = Object.entries(m.counts).filter(([key,count]) => count || ['green','yellow','red'].includes(key))
   const row = (key,label,value) => `<div class="row"><span>${icon(key,16)}${label}</span><b>${number(value)}</b></div>`
+  const top=issues[0]
+  const priorityCard=top?`<section class="block top-priority ${top.tone}"><div class="section-title"><h3>Top priority</h3>${badge(top.tone,healthLabels[top.tone])}</div>
+    <p><b>${esc(top.label)}</b>${top.detail?' · '+esc(top.detail):''}</p>
+    <button class="control" ${issueTarget(top)}>Jump to cause ${icon('arrow',14)}</button></section>`:''
   return `<section class="summary">
     <div class="heading"><h2>Cluster health</h2><span class="cluster-total">${total} connections</span></div>
     <div class="distribution">${groups.map(([k,n]) => `<i class="${k}" style="flex:${n}" title="${n} ${healthLabels[k]}" ${n ? '' : 'hidden'}></i>`).join('')}</div>
     <div class="breakdown">${groups.map(([k,n]) => `<button class="${k}" data-status-filter="${k}" aria-pressed="${filter===k}" ${(!n && filter!==k) || k==='pending'?'disabled':''}><b>${n}</b>${healthLabels[k]}</button>`).join('')}</div>
-  </section>
+  </section>${priorityCard}
   <section class="block"><div class="section-title"><h3>Active issues <span class="count">${issues.length}</span></h3>
     <button class="link" data-view="issues">View all ${icon('arrow',14)}</button></div>
     ${issuePreview(issues,m.counts.pending)}

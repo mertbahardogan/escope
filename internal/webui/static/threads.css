@@ -32,7 +32,12 @@
 .threads:not(.threads-panel) .thread-head {justify-content:flex-start;gap:24px}
 .threads:not(.threads-panel) .thread-filter {max-width:420px;width:100%;border:1px solid var(--edge);border-radius:8px;padding:8px 12px;margin-bottom:12px;color:var(--text);background:var(--bg);font-size:13px}
 .threads:not(.threads-panel) .thread-title {font-size:14px;gap:8px}
-#thread-dialog select {position:static;opacity:1;min-width:0;flex:1;background:var(--raised);padding:8px;border-radius:8px}
+#thread-dialog select {
+  position:static;opacity:1;min-width:150px;flex:1;background:var(--raised);padding:8px 34px 8px 12px;
+  border-radius:8px;border:1px solid var(--edge);min-height:38px;appearance:none;-webkit-appearance:none;cursor:pointer;
+  background-image:url("chevron.svg");
+  background-repeat:no-repeat;background-position:right 10px center;background-size:15px 15px
+}
 #thread-dialog label {min-width:0;flex:1 1 180px;max-width:300px;white-space:nowrap}
 #workbench .threads .thread-modes {margin-top:20px}
 #workbench .threads .thread-head {align-items:flex-end}

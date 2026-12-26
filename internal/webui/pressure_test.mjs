@@ -7,7 +7,7 @@ import {overview} from './static/overview.js'
 import {clusterVertex} from './static/graph.js'
 import {pressureLinks,pressureRows,pressureView} from './static/pressure.js'
 
-const now=Date.UTC(2026,0,1)
+const now=Date.now()-60*60*1000
 function sample(step,search,request,write=0,id='east') {
   const s=snapshot(2,now+step*1000)
   s.Nodes[2].ID=id

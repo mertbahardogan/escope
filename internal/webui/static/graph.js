@@ -1,4 +1,4 @@
-import {$, icon, esc, title, percent, number, size, bytes} from './ui.js'
+import {$, icon, esc, title, percent, number, size, bytes, getIncludeSystem} from './ui.js'
 import {cachePercent,fitText,cacheETA,forecastDetail} from './caches.js'
 import {roles, measures, vectorCacheMetric, healthLabels, clusterStatus,resourceStatus,metricTone,visibleIssues} from './model.js'
 import {issueTarget,issueCount} from './issues.js'
@@ -82,13 +82,16 @@ export function initGraph() {
 
 export const defaultFilters = () => ({layer:'nodes', roles:new Set(['data']), warnings:false})
 
+const isSystemIndex = (m, item) => m.cluster.raw.SystemIndices?.[item.name] === true || String(item.name || '').startsWith('.')
+
 export function spokes(m, focus, filters,includeCache=false) {
+  const showSys = getIncludeSystem()
   switch (focus.kind) {
-    case 'node': return [...focus.indices].sort((a, b) => a.name.localeCompare(b.name))
+    case 'node': return [...focus.indices].filter(i => showSys || !isSystemIndex(m, i)).sort((a, b) => a.name.localeCompare(b.name))
     case 'index': return [...focus.shards].sort((a,b) => Number(a.raw.State === 'STARTED') - Number(b.raw.State === 'STARTED'))
     case 'shard': return [focus.index, focus.node].filter(Boolean)
   }
-  const items = filters.layer === 'indices' ? m.indices : m.nodes
+  const items = filters.layer === 'indices' ? m.indices.filter(i => showSys || !isSystemIndex(m, i)) : m.nodes
   const filtered = items.filter(n => (!n.groups || n.groups.some(r => filters.roles.has(r))) && (!filters.warnings || visibleIssues(n,includeCache).length))
   return filtered
 }
@@ -207,10 +210,10 @@ function edge(tone,x,y,color) {
 export function graphLayout(count,width,height,fleet=false,forecast=false,pressure=true,cardHeight=0) {
   const w=Math.max(width-32,1),h=Math.max(height-144,1)
   const dense=count>radialLimit && !fleet
-  const cellW=fleet?(width<stackedWidth?288:324):dense?188:164
+  const cellW=fleet?(width<stackedWidth?304:368):dense?216:188
   const vertical=width<stackedWidth && count<=2
-  const cellH=fleet?cardHeight || (vertical?460:526)+(forecast?32:0):dense?(pressure?178:96):(pressure?246:184)
-  const hubW=fleet?156:192
+  const cellH=fleet?cardHeight || (vertical?470:540)+(forecast?32:0):dense?(pressure?188:106):(pressure?258:198)
+  const hubW=fleet?176:216
   if (!count) return {positions:[],scale:1}
   if (vertical) {
     const hubH=fleet?88:pressure?176:112
@@ -273,7 +276,27 @@ export function drawGraph(m, focus, filters, metric, trail) {
     const button=pressure && vertex?.querySelector(`button[data-pressure="${pressure}"]${projection}`)
     if (vertex) (button || vertex.querySelector('.vertex-body') || vertex).focus({preventScroll:true})
   }
-  $('crumbs').innerHTML = trail.length ? `<button data-back>${icon('back',16)} Back</button> ${icon('right',13)} <span>${esc(focus.name)}</span>` : ''
+  const focusStatus = resourceStatus(focus, vector)
+  const clusterHealth = clusterStatus(m, vector)
+  const unassigned = m.cluster.raw.Health.UnassignedShards || 0
+  const trailSteps = trail.filter(key => key !== 'cluster').map(key => m.entities.get(key)).filter(Boolean).map(step => {
+    const st = resourceStatus(step, vector)
+    return `${icon('right',12)}<button class="crumb-step ${st}" data-key="${esc(step.key)}" title="Jump back to ${esc(step.name)}"><i class="dot"></i>${esc(step.name)}</button>`
+  }).join('')
+  const clusterCrumb = `<button class="crumb-step ${clusterHealth}" data-key="cluster"><i class="dot"></i>${esc(m.cluster.raw.Health.ClusterName || 'Cluster')}</button>`
+  const layerBadge = `<span class="crumb-layer">${filters.layer === 'indices' ? 'Indices' : 'Nodes'}</span>`
+  const currentCrumb = focus.kind !== 'cluster'
+    ? `${icon('right',12)}<span class="crumb-current ${focusStatus}"><i class="dot"></i><small>${title(focus.kind)}</small>${esc(focus.name)}</span>`
+    : layerBadge
+  const incidentBar = `<div class="crumb-actions">
+    ${unassigned > 0 ? `<button class="crumb-pill ${clusterHealth}" data-tool="distribution" data-dist-filter="unplaced" title="Inspect unassigned shards">${icon('issues',13)}Unplaced <b>${number(unassigned)}</b></button>` : `<button class="crumb-pill" data-tool="distribution">${icon('topology',13)}Distribution</button>`}
+    <button class="crumb-pill" data-tool="incident">${icon('critical',13)}Incident actions</button>
+    <button class="crumb-pill" data-tool="threads">${icon('cpu',13)}Hot threads</button>
+  </div>`
+  $('crumbs').innerHTML = `<div class="crumb-trail">
+    <button class="crumb-step" data-cluster="all" title="Back to all clusters">${icon('back',13)}All clusters</button>
+    ${icon('right',12)}${clusterCrumb}${trailSteps}${currentCrumb}
+  </div>${incidentBar}`
   const kinds = focus.kind === 'cluster' && filters.layer === 'nodes' ?
     Object.entries(roles).filter(([r]) => all.some(n => n.role === r)) :
     [...new Set(all.map(i => i.role || i.kind))].map(k => [k, title(k)])
@@ -317,7 +340,7 @@ function allocation(health) {
   </div>`
 }
 
-export function clusterVertex(c,x,y,scale,vector=false,metric='cpu') {
+export function clusterVertex(c,x,y,scale,vector=false,metric='cpu',sharedWith=[]) {
   const count=c.nodes
   const label=c.issueCount && count!=null?issueCount(c.issueCount):healthLabels[c.status]
   const issue=c.topIssue
@@ -346,7 +369,7 @@ export function clusterVertex(c,x,y,scale,vector=false,metric='cpu') {
     return `<span class="cluster-meter ${tone}"><span>${title}</span><i><span style="width:${Math.min(100,v || 0)}%"></span></i><b>${value}</b></span>`
   }
   return `<div class="cluster-vertex ${c.status}${forecastClass(p)}" data-cluster="${c.id}" style="left:${x}px;top:${y}px;--fit:${scale}" title="${esc(c.label)} · ${esc(c.name)} · ${label}">
-    <button class="cluster-name"><i class="dot"></i><strong>${esc(c.label)}</strong>${icon('right',16)}</button>
+    <button class="cluster-name"><i class="dot"></i><strong>${esc(c.label)}</strong>${sharedWith.length?`<span class="same-host-badge" title="Same cluster UUID as: ${esc(sharedWith.join(', '))}">Same host</span>`:''}${icon('right',16)}</button>
     <small>${nodes}${cache}${c.hotNodes?`<span class="heat-count" title="Nodes with recurring hot threads">${icon('flame',16)} ${c.hotNodes}</span>`:''}<b>${label}</b></small>
     ${cause}
     ${c.point?`<div class="cluster-cpu">${meter('cpu','Max CPU')}<span>Avg CPU ${percent(c.point.cpuAvg)}</span></div>${peak}${jvmSignals(c)}
@@ -358,20 +381,30 @@ export function clusterVertex(c,x,y,scale,vector=false,metric='cpu') {
 export function drawOverview(m, status, metric) {
   const issues=visibleIssues(m,m.includeCache)
   const all = m.clusters.filter(c => !status || status === c.status)
+  const byUUID=new Map()
+  for (const c of m.clusters) {
+    if (!c.uuid) continue
+    if (!byUUID.has(c.uuid)) byUUID.set(c.uuid,[])
+    byUUID.get(c.uuid).push(c.label)
+  }
   const view = $('viewport'), w = view.clientWidth, h = view.clientHeight
   if (!w || !h) return
   const hubAction=status?'data-status-filter=""':'data-view="issues"'
+  const overviewHub = $('crumbs')
+  if (overviewHub) {
+    overviewHub.innerHTML = `<div class="crumb-trail"><span class="crumb-current"><small>Overview</small>${all.length} cluster${all.length === 1 ? '' : 's'}</span>${issues.length ? `<button class="crumb-pill ${m.counts.red ? 'red' : 'yellow'}" data-view="issues">${icon('issues',13)}${number(issues.length)} active issue${issues.length === 1 ? '' : 's'}</button>` : '<span class="crumb-pill ok">All healthy</span>'}</div>`
+  }
   const active = document.activeElement.closest('.cluster-vertex')?.dataset.cluster
   const focusedCard=document.activeElement.closest('.cluster-vertex')
   const pressure=document.activeElement.dataset.pressure
   const projection=document.activeElement.hasAttribute('data-projection')?'[data-projection]':''
   const focusedIndex=focusedCard && [...focusedCard.querySelectorAll('button')].indexOf(document.activeElement)
   const stacked=w<stackedWidth && all.length<=2
-  const buttons=all.map(c=>clusterVertex(c,0,0,1,m.includeCache,metric)).join('')
+  const buttons=all.map(c=>clusterVertex(c,0,0,1,m.includeCache,metric,(byUUID.get(c.uuid)||[]).filter(name=>name!==c.label))).join('')
   $('scene').innerHTML = `<div class="origin${stacked?' stacked':''}">
     <svg class="edges" aria-hidden="true"></svg>${buttons}
     <button class="overview-hub" ${hubAction}>
-      <img src="logo.svg" alt=""><strong>${all.length} cluster${all.length === 1 ? '' : 's'}</strong>
+      <img src="logo.png?v=3" alt="escope logo" style="width:34px;height:34px;object-fit:contain"><strong>${all.length} cluster${all.length === 1 ? '' : 's'}</strong>
       <span class="${status?'reset-filter':m.counts.red?'red':m.counts.offline?'offline':issues.length?'yellow':'green'}">${status?'Clear filter':issues.length?issueCount(issues.length):m.counts.pending?'Checking':'Healthy'}</span>
     </button></div>`
   const origin=$('scene').firstElementChild
@@ -399,7 +432,6 @@ export function drawOverview(m, status, metric) {
   }
   $('legend').innerHTML = Object.keys(healthLabels).filter(k => k !== 'pending').map(k =>
     `<span class="${k}"><i class="dot"></i>${healthLabels[k]}</span>`).join('')
-  $('crumbs').innerHTML = ''
   $('filter').hidden = true
   $('metric').hidden = false
 }

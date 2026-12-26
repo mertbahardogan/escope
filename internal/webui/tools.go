@@ -48,6 +48,7 @@ type toolRequest struct {
 	Alias, DisplayName, Host, Username, Password        string
 	Secure                                              bool
 	Seconds                                             int
+	Size                                                int
 	Log                                                 string
 	Confirm                                             bool
 }
@@ -72,6 +73,9 @@ const (
 	ping             = "ping"
 	analyze          = "analyze"
 	diskUsage        = "disk-usage"
+	docValues        = "docvalues"
+	incidentGet      = "incident-settings"
+	incidentApply    = "incident-apply"
 )
 
 var (
@@ -166,39 +170,47 @@ func (s *toolServer) run(ctx context.Context, list *catalog, action string, q to
 }
 
 func runClusterTool(ctx context.Context, client interfaces.ElasticClient, action string, q toolRequest) (any, error) {
-	index := services.NewIndexService(client)
 	if action == analyze {
 		return analyzeText(ctx, client, q)
 	}
-	if action == vectorCache || action == indexPlan || action == seedPlan && q.Index != "" {
-		if q.ReserveGiB != nil && (*q.ReserveGiB < 0 || *q.ReserveGiB > constants.WebMaxQuantity) {
-			return nil, errInvalid
-		}
-		if action == vectorCache {
-			return monitor.LoadVectorCache(ctx, client, q.ReserveGiB)
-		}
-		if !validIndex(q.Index) {
-			return nil, errInvalid
-		}
-		sizing, err := monitor.LoadIndexSizing(ctx, client, q.Index, q.Field, q.ReserveGiB)
-		if err != nil {
-			return nil, err
-		}
-		if action == seedPlan {
-			return sizing.Fields, nil
-		}
-		return sizing, nil
+	if action == vectorCache || action == indexPlan || action == seedPlan {
+		return runSizingTool(ctx, client, action, q)
 	}
-	if action == seedPlan {
+	if !validIndex(q.Index) {
+		return nil, errInvalid
+	}
+	return runIndexTool(ctx, client, action, q)
+}
+
+func runSizingTool(ctx context.Context, client interfaces.ElasticClient, action string, q toolRequest) (any, error) {
+	if action == seedPlan && q.Index == "" {
 		stats, err := services.NewClusterService(client).GetClusterStats(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return calculator.FromStats(stats).Fields(), nil
 	}
+	if q.ReserveGiB != nil && (*q.ReserveGiB < 0 || *q.ReserveGiB > constants.WebMaxQuantity) {
+		return nil, errInvalid
+	}
+	if action == vectorCache {
+		return monitor.LoadVectorCache(ctx, client, q.ReserveGiB)
+	}
 	if !validIndex(q.Index) {
 		return nil, errInvalid
 	}
+	sizing, err := monitor.LoadIndexSizing(ctx, client, q.Index, q.Field, q.ReserveGiB)
+	if err != nil {
+		return nil, err
+	}
+	if action == seedPlan {
+		return sizing.Fields, nil
+	}
+	return sizing, nil
+}
+
+func runIndexTool(ctx context.Context, client interfaces.ElasticClient, action string, q toolRequest) (any, error) {
+	index := services.NewIndexService(client)
 	switch action {
 	case diskUsage:
 		if !q.Confirm {
@@ -222,6 +234,18 @@ func runClusterTool(ctx context.Context, client interfaces.ElasticClient, action
 			return nil, errInvalid
 		}
 		return services.NewTermvectorsService(client).GetDocumentTermvectors(ctx, q.Index, q.Document, q.Fields)
+	case docValues:
+		return services.InspectDocValues(ctx, client, q.Index, q.Fields, q.Size)
+	case incidentGet:
+		return services.GetIncidentSettings(ctx, client, q.Index)
+	case incidentApply:
+		if !q.Confirm {
+			return nil, errInvalid
+		}
+		if _, err := services.ValidateIncidentSetting(q.Field, q.Value); err != nil {
+			return nil, errInvalid
+		}
+		return services.ApplyIncidentSetting(ctx, client, q.Index, q.Field, q.Value, q.Fields)
 	}
 	return nil, errInvalid
 }

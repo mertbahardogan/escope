@@ -27,7 +27,7 @@ test('metrics, tools and thread selection survive navigation without serializing
     'view=tools&tool=recurring-queries&groupBy=pattern&fingerprint=011234abcd&minCPU=5',
     'view=tools&tool=history&fingerprint=01bdfae342&minCPU=75&series=jvm&node=es-id&sample=1773100000000',
     'view=tools&tool=calculator&index=items&field=items%2Fdetails.embedding',
-    'view=metrics&tab=caches','view=metrics&tab=indices&scope=user&q=foo%26bar&page=2&sort=Documents&dir=desc',
+    'view=metrics&tab=caches','view=metrics&tab=indices&scope=all&q=foo%26bar&page=2&sort=Documents&dir=desc',
     'resource=node%3Adata-west&panel=cache','resource=node%3Adata-west&chart=cachePeak',
     'view=tools&tool=history&series=cachePeak&node=es-id&range=60',
     'view=tools&tool=history&series=jvm&node=es-id&range=30','resource=node%3Adata-west&chart=jvm',

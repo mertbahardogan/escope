@@ -1,4 +1,4 @@
-import {esc,number,bytes,percent} from './ui.js'
+import {esc,number,bytes,percent,getIncludeSystem,setIncludeSystem,copyText} from './ui.js'
 import {action,field,group,check,choose,grid,options,box,stats,quantity} from './workbench.js'
 
 const split=text=>text.split(',').map(s=>s.trim()).filter(Boolean)
@@ -13,13 +13,32 @@ export async function indexTools(ctx) {
   const {entry,content,on,index,el,tell,call}=ctx
   const state=await call('session')
   const indices=entry.data?.indices || []
-  const names=indices.map(i=>i.name)
-  const aliases=indices.flatMap(i=>split(i.raw.Alias || '')).filter(a=>a!=='-')
-  const current=index || state.DefaultIndex || names.find(n=>!n.startsWith('.')) || names[0] || ''
-  const targets=[...new Set([...names,...aliases])]
+  const sysMap=entry.data?.cluster.raw.SystemIndices || {}
+  const isSys=name=>sysMap[name]===true || String(name || '').startsWith('.')
+  let includeSystem=getIncludeSystem()
+  const computeTargets=()=>{
+    const filtered=includeSystem?indices:indices.filter(i=>!isSys(i.name))
+    const names=filtered.map(i=>i.name)
+    const aliases=filtered.flatMap(i=>split(i.raw.Alias || '')).filter(a=>a!=='-')
+    return {names,targets:[...new Set([...names,...aliases])]}
+  }
+  const initial=computeTargets()
+  const current=index || state.DefaultIndex || initial.names[0] || ''
+  let targets=initial.targets
   content.innerHTML=box('',group(field('index-name','Index or alias',current,'list="index-names" autocomplete="off"')+
-    suggestions('index-names',targets),action('set-default','Set default')+action('clear-default','Clear default'))+
+    suggestions('index-names',targets),
+    `<button type="button" id="inspect-sys-toggle" class="control sys-toggle" aria-pressed="${includeSystem}"><span class="sys-dot" aria-hidden="true"></span>Include system indices</button>`+
+    action('set-default','Set default')+action('clear-default','Clear default'))+
     '<p id="selected-index"></p>')+'<div id="query-tool"></div><div id="answer"></div>'
+  const sysToggle=el('inspect-sys-toggle')
+  sysToggle.onclick=()=>{
+    includeSystem=!includeSystem
+    setIncludeSystem(includeSystem)
+    sysToggle.setAttribute('aria-pressed',String(includeSystem))
+    const next=computeTargets()
+    targets=next.targets
+    el('index-names').innerHTML=options(targets)
+  }
   const update=state=>{
     el('selected-index').textContent='Default index · '+(state.DefaultIndex || 'None')
     content.querySelector('[data-action="clear-default"]').disabled=!state.DefaultIndex
@@ -49,6 +68,7 @@ export async function indexTools(ctx) {
   if (ctx.id==='disk') return diskUsage(ctx)
   if (ctx.id==='schema') return schema(ctx)
   if (ctx.id==='fields') return fields(ctx)
+  if (ctx.id==='docvalues') return docvalues(ctx)
   if (ctx.id==='vectors') return vectors(ctx)
 }
 
@@ -104,6 +124,78 @@ function fields(ctx) {
     el('answer').innerHTML=stats([[op==='exists'?'Matching documents':'Distinct values',number(count)],['Index',Index],
       [Nested?'Nested field':'Field',Field],['Value',Value || 'Any']])
   })
+}
+
+function docvalues(ctx) {
+  const {el,value,on,call,target,tell}=ctx
+  el('query-tool').innerHTML=box('Doc values & _source-disabled reader',
+    '<p class="dv-note">Reads indexed columnar <code>docvalue_fields</code> directly without requiring <code>_source</code>. Ideal for indices with <code>_source.enabled: false</code>.</p>'+
+    group(field('dv-fields','Fields (comma-separated, blank = auto)','','placeholder="status, price, timestamp"')+
+      field('dv-size','Sample size','10','type="number" min="1" max="50"'))+
+    group(action('dv-inspect','Inspect doc values','primary')+action('dv-load-fields','Detect fields')))
+  const formatVal=v=>{
+    if (v==null) return '—'
+    if (Array.isArray(v)) return v.map(x=>typeof x==='object'?JSON.stringify(x):String(x)).join(', ')
+    return typeof v==='object'?JSON.stringify(v):String(v)
+  }
+  const render=res=>{
+    const sourceBadge=res.source_enabled
+      ?'<span class="source-badge enabled">_source: enabled</span>'
+      :'<span class="source-badge disabled">_source: disabled</span>'
+    const dvAvailable=(res.available_fields || []).filter(f=>f.doc_values)
+    const nonDv=(res.available_fields || []).filter(f=>!f.doc_values)
+    const selected=res.selected_fields || []
+    const docs=res.documents || []
+    const fieldChips=dvAvailable.length
+      ? `<div class="dv-chips">${dvAvailable.map(f=>`<button type="button" class="dv-chip ${selected.includes(f.path)?'active':''}" data-dv-field="${esc(f.path)}" title="${esc(f.type)} · doc_values: true">${esc(f.path)} <small>${esc(f.type)}</small></button>`).join('')}</div>`
+      : '<p class="warning">No doc_values-enabled fields were found in the mapping.</p>'
+    const queryBox=`<details class="dv-query"><summary>Query used (GET /${esc(res.index)}/_search)</summary><div class="dv-query-head"><button type="button" class="control" data-copy-query>Copy JSON</button></div><pre>${esc(res.query)}</pre></details>`
+    const missingHint=!res.source_enabled
+      ? '<p class="dv-hint">This index has <code>_source</code> disabled. Only fields stored with <code>doc_values</code> (above) can be retrieved via <code>docvalue_fields</code>.</p>'
+      : ''
+    el('answer').innerHTML=
+      stats([['_source',res.source_enabled?'Enabled':'Disabled',res.source_enabled?'':'warning'],
+        ['Matching docs',number(res.total_hits)],['Returned',number(docs.length)],
+        ['Selected fields',number(selected.length)],['Doc-value fields',number(dvAvailable.length)]])+
+      box(`Available fields ${sourceBadge}`,missingHint+fieldChips+
+        (nonDv.length?`<p class="dv-muted">Not in doc_values (${nonDv.length}): ${nonDv.map(f=>esc(f.path)).join(', ')}</p>`:'')+
+        queryBox)+
+      box(`Sample documents · ${docs.length}`,docs.length?'<div id="dv-table"></div>':'<p>No documents matched or no docvalue fields were selected.</p>')
+    if (docs.length) {
+      grid(el('dv-table'),['_id',...selected],docs.map(d=>[d.id,...selected.map(k=>formatVal(d.fields?.[k]))]))
+    }
+    el('answer').onclick=e=>{
+      const chip=e.target.closest('[data-dv-field]')
+      if (chip) {
+        const name=chip.dataset.dvField
+        const list=new Set(split(value('dv-fields')))
+        if (list.has(name)) list.delete(name); else list.add(name)
+        el('dv-fields').value=[...list].join(', ')
+        chip.classList.toggle('active',list.has(name))
+        return
+      }
+      if (e.target.closest('[data-copy-query]')) {
+        copyText(res.query).then(ok=>tell(ok?'Query JSON copied to clipboard.':'Clipboard unavailable — select and copy the JSON manually.',!ok))
+      }
+    }
+  }
+  const runInspect=async(autoFields=false)=>{
+    const Index=target()
+    const Fields=autoFields?[]:split(value('dv-fields'))
+    const Size=Math.max(1,Math.min(50,Number(value('dv-size')) || 10))
+    el('answer').replaceChildren()
+    const res=await call('docvalues',{Index,Fields,Size})
+    if (Index!==ctx.value('index-name')) return
+    if (autoFields && res.selected_fields?.length) {
+      el('dv-fields').value=res.selected_fields.join(', ')
+      tell(`Detected ${(res.available_fields || []).filter(f=>f.doc_values).length} doc_values fields (_source ${res.source_enabled?'enabled':'disabled'}).`)
+    }
+    render(res)
+  }
+  on('dv-inspect',()=>runInspect(false))
+  on('dv-load-fields',()=>runInspect(true))
+  el('index-name').onkeydown=e=>{if (e.key==='Enter') ctx.run(()=>runInspect(true))}
+  if (ctx.value('index-name')) return runInspect(true)
 }
 
 function vectors(ctx) {

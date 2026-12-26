@@ -9,7 +9,7 @@ import {reports} from './thread-model.js'
 
 export const intervals={5:'5s',10:'10s',30:'30s',60:'1m',0:'Off'}
 export const views=['topology','metrics','issues','tools']
-export const defaultTable=tab=>({tab,scope:'all',query:'',page:0,sort:'',dir:1})
+export const defaultTable=tab=>({tab,scope:'user',query:'',page:0,sort:'',dir:1})
 export const defaultInterval=10
 export const defaultMetric='cpu'
 export const clusterViews={[defaultMetric]:'Incidents',pressure:'Request pressure',[vectorCacheMetric]:'Vector cache'}
@@ -31,8 +31,9 @@ export function readRoute(hash,entries) {
   }
   const tab=!fleet && metricTabs.includes(get('tab')) ? get('tab') : 'overview'
   const grid=defaultTable(tab)
+  if (view==='metrics' && ['indices','shards'].includes(tab) && ['all','user','system'].includes(get('scope'))) grid.scope=get('scope')
+  else if (view==='topology' && ['all','user','system'].includes(get('scope'))) grid.scope=get('scope')
   if (tab!=='overview') {
-    if (['indices','shards'].includes(tab) && ['user','system'].includes(get('scope'))) grid.scope=get('scope')
     grid.query=get('q')
     if (sortable(tab,get('sort'))) {
       grid.sort=get('sort')
@@ -50,6 +51,7 @@ export function readRoute(hash,entries) {
   if (view==='tools') {
     selection.tool=get('tool')
     selection.index=get('index')
+    if (selection.tool==='distribution' && ['unplaced','stacked','gaps'].includes(get('distFilter'))) selection.distFilter=get('distFilter')
     if (selection.tool==='calculator') selection.vector=get('field')
     if (selection.tool==='calculator' && get('scope')==='all') selection.shared=true
     selection.schema=get('schema')
@@ -100,7 +102,7 @@ export function routeHash({entries,id,view,focus,filters,metric,status,grid,inte
   if (view==='topology' && expanded) p.set('expanded','1')
   if (view==='metrics' && !fleet && grid.tab!=='overview') {
     p.set('tab',grid.tab)
-    if (grid.scope!=='all') p.set('scope',grid.scope)
+    if (['indices','shards'].includes(grid.tab) && grid.scope && grid.scope!=='user') p.set('scope',grid.scope)
     if (grid.query) p.set('q',grid.query)
     if (grid.page) p.set('page',grid.page+1)
     if (grid.sort) p.set('sort',grid.sort)
@@ -114,6 +116,7 @@ export function routeHash({entries,id,view,focus,filters,metric,status,grid,inte
   if (view==='tools') {
     p.set('tool',selection.tool)
     if (selection.index) p.set('index',selection.index)
+    if (selection.tool==='distribution' && selection.distFilter && selection.distFilter!=='all') p.set('distFilter',selection.distFilter)
     if (selection.tool==='calculator' && selection.vector) p.set('field',selection.vector)
     if (selection.tool==='calculator' && selection.shared) p.set('scope','all')
     if (selection.tool==='schema' && selection.schema && selection.schema!=='mapping') p.set('schema',selection.schema)

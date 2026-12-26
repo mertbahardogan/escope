@@ -159,7 +159,10 @@ export function recurringQueries(ctx) {
     load()
   }
   input.onchange=()=>{
-    if (!input.reportValidity()) return
+    if (!input.checkValidity()) {
+      ctx.tell('Enter a minimum CPU value between 0 and 100.', true)
+      return
+    }
     selection.minCPU=threshold=input.valueAsNumber
     changed()
     load()

@@ -35,7 +35,8 @@ export function openTools(id,entry,index,sample,selection={},changed=()=>{}) {
   const root=$('workbench')
   const menuOffset=root.querySelector('.tool-menu')?.scrollTop ?? 0
   closeTools()
-  const selected=items.find(i=>i.id===id) || items[0]
+  const found=items.find(i=>i.id===id)
+  const selected=found || items[0]
   if (selected.render!==indexTools && selected.id!=='calculator' && selected.id!=='incident') delete selection.index
   const available=entry.id==null ? [items.find(item=>item.id==='hosts')] : items
   root.hidden=false
@@ -93,5 +94,7 @@ export function openTools(id,entry,index,sample,selection={},changed=()=>{}) {
     if (button) run(handlers.get(button.dataset.action),button)
   }
   $('tool-choice').onchange=e=>root.querySelector(`[data-tool="${e.target.value}"]`).click()
-  run(()=>selected.render(ctx))
+  run(()=>selected.render(ctx)).then(()=>{
+    if (id && !found && !signal.aborted) tell(`Unknown tool "${id}". Showing ${selected.label} instead.`, true)
+  })
 }

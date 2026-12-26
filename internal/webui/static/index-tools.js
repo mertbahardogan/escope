@@ -27,7 +27,7 @@ export async function indexTools(ctx) {
   let targets=initial.targets
   content.innerHTML=box('',group(field('index-name','Index or alias',current,'list="index-names" autocomplete="off"')+
     suggestions('index-names',targets),
-    `<button type="button" id="inspect-sys-toggle" class="control sys-toggle" aria-pressed="${includeSystem}"><span class="sys-dot" aria-hidden="true"></span>Include system indices</button>`+
+    `<button type="button" id="inspect-sys-toggle" class="control sys-toggle" aria-pressed="${includeSystem}" aria-label="Include system indices" title="Include system indices"><span>System indices</span><span class="sys-dot" aria-hidden="true"></span></button>`+
     action('set-default','Set default')+action('clear-default','Clear default'))+
     '<p id="selected-index"></p>')+'<div id="query-tool"></div><div id="answer"></div>'
   const sysToggle=el('inspect-sys-toggle')
@@ -138,6 +138,14 @@ function docvalues(ctx) {
     if (Array.isArray(v)) return v.map(x=>typeof x==='object'?JSON.stringify(x):String(x)).join(', ')
     return typeof v==='object'?JSON.stringify(v):String(v)
   }
+  const highlightJSON=json=>esc(json).replace(
+    /(&quot;[^&]*?&quot;)(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d+)?/g,
+    (m,str,colon,bool)=>{
+      if (str) return colon?`<span class="jk">${str}</span>${colon}`:`<span class="js">${str}</span>`
+      if (bool) return `<span class="jb">${m}</span>`
+      return `<span class="jn">${m}</span>`
+    }
+  )
   const render=res=>{
     const sourceBadge=res.source_enabled
       ?'<span class="source-badge enabled">_source: enabled</span>'
@@ -149,7 +157,9 @@ function docvalues(ctx) {
     const fieldChips=dvAvailable.length
       ? `<div class="dv-chips">${dvAvailable.map(f=>`<button type="button" class="dv-chip ${selected.includes(f.path)?'active':''}" data-dv-field="${esc(f.path)}" title="${esc(f.type)} · doc_values: true">${esc(f.path)} <small>${esc(f.type)}</small></button>`).join('')}</div>`
       : '<p class="warning">No doc_values-enabled fields were found in the mapping.</p>'
-    const queryBox=`<details class="dv-query"><summary>Query used (GET /${esc(res.index)}/_search)</summary><div class="dv-query-head"><button type="button" class="control" data-copy-query>Copy JSON</button></div><pre>${esc(res.query)}</pre></details>`
+    const endpoint=`/${res.index}/_search`
+    const curlCmd=`curl -s -X GET "http://localhost:9200${endpoint}" -H "Content-Type: application/json" -d '${res.query}'`
+    const queryBox=`<details class="dv-query" open><summary class="dv-query-bar"><span class="http-method">GET</span><code class="dv-endpoint">${esc(endpoint)}</code><span class="dv-query-actions"><button type="button" class="control" data-copy-curl>Copy cURL</button><button type="button" class="control" data-copy-query>Copy JSON</button></span></summary><pre class="dv-code">${highlightJSON(res.query)}</pre></details>`
     const missingHint=!res.source_enabled
       ? '<p class="dv-hint">This index has <code>_source</code> disabled. Only fields stored with <code>doc_values</code> (above) can be retrieved via <code>docvalue_fields</code>.</p>'
       : ''
@@ -175,7 +185,16 @@ function docvalues(ctx) {
         return
       }
       if (e.target.closest('[data-copy-query]')) {
+        e.preventDefault()
+        e.stopPropagation()
         copyText(res.query).then(ok=>tell(ok?'Query JSON copied to clipboard.':'Clipboard unavailable — select and copy the JSON manually.',!ok))
+        return
+      }
+      if (e.target.closest('[data-copy-curl]')) {
+        e.preventDefault()
+        e.stopPropagation()
+        copyText(curlCmd).then(ok=>tell(ok?'cURL command copied to clipboard.':'Clipboard unavailable — select and copy manually.',!ok))
+        return
       }
     }
   }

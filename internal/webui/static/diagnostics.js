@@ -55,7 +55,7 @@ function distribution(target,m,ctx={}) {
     box('Node distribution','<div id="node-dist"></div>')+
     box('Shard distribution map',group(
       choose('copies','Show',['All copies','Primary','Replica'])+
-      `<button type="button" id="dist-sys-toggle" class="control sys-toggle" aria-pressed="${includeSystem}"><span class="sys-dot" aria-hidden="true"></span>Include system indices</button>`,
+      `<button type="button" id="dist-sys-toggle" class="control sys-toggle" aria-pressed="${includeSystem}" aria-label="Include system indices" title="Include system indices"><span>System indices</span><span class="sys-dot" aria-hidden="true"></span></button>`,
       action('summarize','Summarize','primary'))+
       `<div class="dist-filters" role="group" aria-label="Filter shard distribution">
         <button type="button" class="dist-chip active" data-dist-filter="all">All indices</button>
@@ -80,11 +80,19 @@ function distribution(target,m,ctx={}) {
   function renderTop() {
     const shards=activeShards()
     const missing=shards.filter(s=>!s.node)
-    statsBox.innerHTML=(b?stats([['Most loaded',b.MostLoadedNode+' · '+b.MaxShards],['Least loaded',b.LeastLoadedNode+' · '+b.MinShards],
-      ['Min / max',percent(b.BalanceRatio*100)],['Unplaced copies',number(missing.length),missing.some(s=>s.type==='Primary')?'danger':missing.length?'warning':'']])+(b.IsBalanced?'':info([b.Recommendation])):'')
     const nodeShards=n=>includeSystem?n.shards:n.shards.filter(s=>!system(m,s.index))
     const nodePrimaries=n=>nodeShards(n).filter(s=>s.type==='Primary').length
     const nodeIndices=n=>new Set(nodeShards(n).map(s=>s.index.name)).size
+    const loads=nodes.map(n=>({name:n.name,count:nodeShards(n).length})).sort((a,b)=>b.count-a.count)
+    const most=loads[0], least=loads[loads.length-1]
+    const ratioVal=most && most.count>0 ? (least.count/most.count)*100 : 100
+    const scopeLabel=includeSystem?'all indices':'user indices'
+    statsBox.innerHTML=(most?stats([
+      [`Most loaded (${scopeLabel})`,`${most.name} · ${most.count}`],
+      [`Least loaded (${scopeLabel})`,`${least.name} · ${least.count}`],
+      ['Min / max',percent(ratioVal)],
+      ['Unplaced copies',number(missing.length),missing.some(s=>s.type==='Primary')?'danger':missing.length?'warning':'']
+    ])+(b && !b.IsBalanced && includeSystem?info([b.Recommendation]):''):'')
     grid(target.querySelector('#node-dist'),['Node','IP','Indices','Primaries','Replicas','Shards','Store','Disk used'],nodes.map(n=>{
       const ns=nodeShards(n), p=nodePrimaries(n)
       return [resource(n),n.raw.IP,nodeIndices(n),p,ns.length-p,ns.length,quantity(n.activity?.StoreBytes,bytes),quantity(n.disk,percent,metricTone('disk',n.disk,m.point.thresholds))]
@@ -242,7 +250,7 @@ function distribution(target,m,ctx={}) {
 function segments(target,m) {
   const s=m.cluster.raw, t=s.Thresholds
   let includeSystem=getIncludeSystem()
-  target.innerHTML=group(`<button type="button" id="seg-sys-toggle" class="control sys-toggle" aria-pressed="${includeSystem}"><span class="sys-dot" aria-hidden="true"></span>Include system indices</button>`)+
+  target.innerHTML=group(`<button type="button" id="seg-sys-toggle" class="control sys-toggle" aria-pressed="${includeSystem}" aria-label="Include system indices" title="Include system indices"><span>System indices</span><span class="sys-dot" aria-hidden="true"></span></button>`)+
     `<div id="seg-stats"></div>`+
     box('Segment analysis','<div id="segment-table"></div>')+
     box('Lucene memory','<div id="lucene-table"></div>')
@@ -363,7 +371,7 @@ function checks(ctx) {
   on('once',read)
   on('monitor',async()=>{
     if (running) return finish()
-    if (!el('duration').reportValidity() || !el('period').reportValidity()) return
+    if (!el('duration').checkValidity() || !el('period').checkValidity()) throw Error('Enter valid duration and interval values in seconds (1–86400).')
     const duration=+value('duration')*second, step=+value('period')*second
     const end=Date.now()+duration
     rows=[]

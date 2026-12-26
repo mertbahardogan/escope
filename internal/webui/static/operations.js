@@ -249,7 +249,7 @@ async function calculator(ctx) {
   }
   index.onchange=()=>run(()=>readIndex(index.value))
   const refreshIndex=()=>{
-    if (!reserve.reportValidity()) return
+    if (!reserve.checkValidity()) throw Error('Enter a valid non-negative reserve value.')
     return readIndex(index.value,vector.value,reserve.value===''?undefined:Number(reserve.value))
   }
   vector.onchange=()=>run(refreshIndex)
@@ -299,7 +299,7 @@ async function record(ctx) {
       box('Recording logs',group(logActions+action('read',icon('refresh',15)+' Refresh')))
   }
   on('start',async()=>{
-    if (!el('seconds').reportValidity()) return
+    if (!el('seconds').checkValidity()) throw Error('Enter a sample interval between 1 and 86400 seconds.')
     if (!confirm('Start background recording for '+entry.label+' on the server? Recording continues after closing the dashboard.')) return
     render(await call('start',{Seconds:Number(value('seconds'))}))
   })
@@ -379,7 +379,10 @@ async function hosts(ctx) {
   on('clear',()=>{
     if (confirm('Remove all saved connections? Calculator snapshots and default indices will be preserved.')) return change('clear-hosts',{Confirm:true})
   })
-  on('timeout',()=>{if(el('timeout').reportValidity()) return change('timeout',{Seconds:Number(value('timeout'))})})
+  on('timeout',()=>{
+    if (!el('timeout').checkValidity()) throw Error('Enter a valid timeout value in seconds.')
+    return change('timeout',{Seconds:Number(value('timeout'))})
+  })
   on('apply',async()=>{
     await call('apply-hosts',{Confirm:true})
     location.reload()

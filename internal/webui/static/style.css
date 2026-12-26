@@ -53,8 +53,12 @@ option {background:var(--panel);color:var(--body)}
 .link {color:var(--mint);font-size:13px;gap:6px;font-weight:500}
 .link:hover {color:#a2f8db}
 header {height:64px;flex:none;z-index:5;gap:24px;background:var(--panel);padding:0 24px;border-bottom:1px solid var(--line)}
-.brand {font-size:18px;font-weight:600;gap:8px;line-height:1}
-.brand img {width:30px;height:30px;object-fit:contain}
+.brand {font-size:18px;font-weight:600;gap:10px;line-height:1;text-align:left}
+.brand img {width:32px;height:32px;object-fit:contain}
+.brand-text {display:flex;flex-direction:column;gap:2px}
+.brand-text strong {font-size:17px;font-weight:700;line-height:1;letter-spacing:-.01em}
+.brand-text small {font-size:10px;font-weight:500;color:var(--muted);line-height:1;letter-spacing:.02em;white-space:nowrap}
+@media(max-width:520px) {.brand-text small {display:none}}
 .brand:after {content:"";height:24px;width:1px;background:var(--edge);margin-left:16px}
 #cluster {font-size:14px;gap:12px;color:var(--text);font-weight:600;padding:0 12px;height:36px}
 #cluster span,.menu span,.vertex strong,.vertex small,#crumbs span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -218,9 +222,10 @@ kbd {line-height:16px;font-size:12px;display:inline-grid;place-items:center;colo
 .chart-delta.up {color:var(--gold);background:#f2b84b14}
 .chart-delta.up-warn {color:var(--red);background:#ff727e18}
 .chart-delta.down {color:var(--mint);background:#54dfb812}
-.chart-source {font-style:normal;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:130px;margin-left:auto}
-.chart-facts {margin:14px 0 12px}
-.chart-head {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:4px}
+.chart-source {font-style:normal;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;font-size:11px;margin-left:auto}
+.chart-facts {margin:14px 0 12px;grid-template-columns:repeat(4,minmax(0,1fr)) !important}
+@media(max-width:540px) {.chart-facts {grid-template-columns:repeat(2,minmax(0,1fr)) !important}}
+.chart-head {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:4px;padding-right:44px}
 .chart-head h2 {margin:0}
 .chart-range {font-size:12.5px;min-height:34px;padding:0 10px}
 .chart-waiting {margin:18px 0;padding:16px;border-radius:10px;border:1px dashed var(--edge);color:var(--muted);text-align:center;font-size:13px}
@@ -308,7 +313,8 @@ dialog>h2,#chart-dialog h2 {padding-right:32px}
 #chart-dialog p {margin-top:8px;overflow-wrap:anywhere}
 #cache-history {margin-top:16px}
 dialog::backdrop {background:#02050abf}
-#close {position:absolute;right:24px;top:24px;color:var(--muted)}
+#close {position:absolute;right:20px;top:20px;color:var(--muted);width:34px;height:34px;display:grid;place-items:center;border-radius:8px;border:1px solid transparent;transition:background .12s ease,color .12s ease,border-color .12s ease}
+#close:hover {background:var(--raised);color:var(--text);border-color:var(--edge)}
 dialog p {font-size:14px;line-height:1.7;margin-top:16px;color:var(--body)}
 .notice {padding:16px 16px;background:var(--raised);border-radius:8px}
 code {color:var(--mint);font-size:13px}
@@ -504,6 +510,7 @@ code {color:var(--mint);font-size:13px}
 .cluster-vertex .cluster-name {display:flex;align-items:center;gap:9px;font-size:17px}
 .cluster-name strong {white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-weight:700}
 .cluster-name svg {margin-left:auto;color:var(--muted)}
+.cluster-cause span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .cluster-vertex small {color:var(--body);font-size:13.5px;display:flex;align-items:center;gap:8px;margin-bottom:6px}
 .cluster-vertex small b {color:var(--tone);margin-left:auto}
 .cluster-vertex small .heat-count {color:var(--red)}

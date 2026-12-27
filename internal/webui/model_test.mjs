@@ -5,10 +5,11 @@ import {remember,cacheSamples,historyCSV,forecastWindowFor} from './static/histo
 import {model,measures,vectorCacheMetric,applyForecast,metricTone,resourceStatus,trackIssues,visibleIssues} from './static/model.js'
 import {cachePercent,cacheTables} from './static/caches.js'
 import {details} from './static/details.js'
-import {charts,largeChart,table} from './static/metrics.js'
+import {execFileSync} from 'node:child_process'
+import {charts,largeChart,sparkline,table} from './static/metrics.js'
 import {filteredIssues,issueView,issueChanges,issuePreview} from './static/issues.js'
 import {overview, aggregate, sampleClusters, comparison} from './static/overview.js'
-import {mappedAnalysis} from './static/index-tools.js'
+import {mappedAnalysis,shellQuote,highlightJSON,buildDocValuesCurl} from './static/index-tools.js'
 import {graphLayout,clusterLayout,clusterVertex,defaultFilters,spokes,heatScale} from './static/graph.js'
 
 const now = Date.now() - 60 * 60 * 1000
@@ -651,4 +652,52 @@ test('the sidebar keeps distinct incidents visible during widespread rejections'
   assert.match(preview,/High JVM heap usage/)
   assert.equal(preview.match(/class="issue-row /g).length,4)
   assert.equal(issueView(data,{}).match(/class="issue-row /g).length,10)
+})
+
+test('sparkline breaks on even-median outage gaps and explicit afterOutage markers',()=>{
+  const points=[
+    {at:0,cpu:10},
+    {at:10000,cpu:12},
+    {at:20000,cpu:14},
+    {at:220000,cpu:12},
+    {at:670000,cpu:95}
+  ]
+  const svg=sparkline('cpu',points)
+  const d=svg.match(/<path d="([^"]+)"/)?.[1] || ''
+  assert.equal((d.match(/M/g) || []).length,2,d)
+  assert.equal((svg.match(/<circle /g) || []).length,2,svg)
+
+  const markedOnly=[
+    {at:0,cpu:10},
+    {at:5000,cpu:12},
+    {at:10000,cpu:90,afterOutage:true}
+  ]
+  const markedSVG=sparkline('cpu',markedOnly)
+  const markedPath=markedSVG.match(/<path d="([^"]+)"/)?.[1] || ''
+  assert.equal((markedPath.match(/M/g) || []).length,2,markedPath)
+  assert.equal((markedSVG.match(/<circle /g) || []).length,2,markedSVG)
+})
+
+test('docvalues cURL builder quotes safely, encodes index, and isolates endpoints',()=>{
+  const query=JSON.stringify({size:10,_source:false,docvalue_fields:["owner's_name","a\"b\\c"]},null,2)
+  const quoted=shellQuote(query)
+  const parsed=execFileSync('sh',['-c',`printf '%s' ${quoted}`],{encoding:'utf8'})
+  assert.equal(parsed,query)
+
+  const east=buildDocValuesCurl({index:'orders/v1',endpoint:'https://user:secret@east.example:19200/es/?x=1#y',query})
+  assert.equal(east.isTemplate,false)
+  assert.equal(east.endpointPath,'/orders%2Fv1/_search')
+  assert.match(east.command,/https:\/\/east\.example:19200\/es\/orders%2Fv1\/_search/)
+  assert.doesNotMatch(east.command,/secret|user:/)
+
+  const west=buildDocValuesCurl({index:'logs',endpoint:'http://west.example:19201/',query})
+  assert.equal(west.isTemplate,false)
+  assert.match(west.command,/http:\/\/west\.example:19201\/logs\/_search/)
+
+  const fallback=buildDocValuesCurl({index:'orders',query})
+  assert.equal(fallback.isTemplate,true)
+  assert.match(fallback.command,/<ELASTICSEARCH_URL>\/orders\/_search/)
+
+  const html=highlightJSON(query)
+  assert.doesNotMatch(html,/&#39;<span|&#<span/)
 })

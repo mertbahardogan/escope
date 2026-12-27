@@ -46,25 +46,27 @@ export function sparkline(key, points, large=false) {
     if (dt>0) deltas.push(dt)
   }
   deltas.sort((a,b)=>a-b)
-  const typicalStep=deltas.length?deltas[Math.floor(deltas.length/2)]:0
+  const mid=Math.floor(deltas.length/2)
+  const typicalStep=deltas.length?(deltas.length%2?deltas[mid]:(deltas[mid-1]+deltas[mid])/2):0
   const maxGap=typicalStep>0?Math.max(typicalStep*3,180000):0
+  const hasBreak=(prev,curr)=>Boolean(curr?.afterOutage) || Boolean(maxGap && prev && curr && curr.at-prev.at>maxGap)
   const dots=[], path=[]
   let connected=false
-  let prevAt=null
+  let prevPoint=null
   for (const [i,p] of points.entries()) {
     if (!Number.isFinite(p[key])) {
       connected=false
+      prevPoint=p
       continue
     }
-    if (maxGap && prevAt!=null && p.at-prevAt>maxGap) connected=false
+    if (hasBreak(prevPoint,p)) connected=false
     const x=(duration ? (p.at-start)*w/duration : w).toFixed(1)
     const height=y(p[key])
     path.push(`${connected?'L':'M'}${x} ${height}`)
     const next=points[i+1]
-    const gapAfter=maxGap && next && next.at-p.at>maxGap
-    if (!Number.isFinite(next?.[key]) || gapAfter) dots.push(`<circle cx="${x}" cy="${height}" r="3" fill="${chartTone(key,p)==='red'?'var(--red)':showLimit && chartTone(key,p)?color:'currentColor'}"/>`)
+    if (!Number.isFinite(next?.[key]) || hasBreak(p,next)) dots.push(`<circle cx="${x}" cy="${height}" r="3" fill="${chartTone(key,p)==='red'?'var(--red)':showLimit && chartTone(key,p)?color:'currentColor'}"/>`)
     connected=true
-    prevAt=p.at
+    prevPoint=p
   }
   return `<svg class="spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">
     ${gradient}${limit}${criticalLine}<path d="${path.join(' ')}" vector-effect="non-scaling-stroke" fill="none" stroke="${alert?'url(#plot-colors)':'currentColor'}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>

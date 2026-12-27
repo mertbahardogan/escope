@@ -126,6 +126,42 @@ function fields(ctx) {
   })
 }
 
+export function shellQuote(value) {
+  return `'${String(value).replace(/'/g, "'\\''")}'`
+}
+
+export function highlightJSON(json) {
+  const source=String(json)
+  const tokenRe=/("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g
+  let out='', last=0
+  for (const m of source.matchAll(tokenRe)) {
+    out+=esc(source.slice(last,m.index))
+    const [full,str,colon,bool]=m
+    if (str) out+=colon?`<span class="jk">${esc(str)}</span>${esc(colon)}`:`<span class="js">${esc(str)}</span>`
+    else if (bool) out+=`<span class="jb">${esc(full)}</span>`
+    else out+=`<span class="jn">${esc(full)}</span>`
+    last=m.index+full.length
+  }
+  return out+esc(source.slice(last))
+}
+
+export function buildDocValuesCurl(res) {
+  const endpointPath=`/${encodeURIComponent(res.index)}/_search`
+  let cleanBase=''
+  if (typeof res.endpoint==='string' && res.endpoint.trim()) {
+    try {
+      const u=new URL(res.endpoint.trim())
+      cleanBase=u.origin+u.pathname.replace(/\/+$/,'')
+    } catch {
+      cleanBase=''
+    }
+  }
+  const isTemplate=!cleanBase
+  const url=(cleanBase || '<ELASTICSEARCH_URL>')+endpointPath
+  const command=`curl -s -X GET ${shellQuote(url)} -H 'Content-Type: application/json' -d ${shellQuote(res.query)}`
+  return {command,endpointPath,isTemplate}
+}
+
 function docvalues(ctx) {
   const {el,value,on,call,target,tell}=ctx
   el('query-tool').innerHTML=box('Doc values & _source-disabled reader',
@@ -138,14 +174,6 @@ function docvalues(ctx) {
     if (Array.isArray(v)) return v.map(x=>typeof x==='object'?JSON.stringify(x):String(x)).join(', ')
     return typeof v==='object'?JSON.stringify(v):String(v)
   }
-  const highlightJSON=json=>esc(json).replace(
-    /(&quot;[^&]*?&quot;)(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d+)?/g,
-    (m,str,colon,bool)=>{
-      if (str) return colon?`<span class="jk">${str}</span>${colon}`:`<span class="js">${str}</span>`
-      if (bool) return `<span class="jb">${m}</span>`
-      return `<span class="jn">${m}</span>`
-    }
-  )
   const render=res=>{
     const sourceBadge=res.source_enabled
       ?'<span class="source-badge enabled">_source: enabled</span>'
@@ -157,9 +185,9 @@ function docvalues(ctx) {
     const fieldChips=dvAvailable.length
       ? `<div class="dv-chips">${dvAvailable.map(f=>`<button type="button" class="dv-chip ${selected.includes(f.path)?'active':''}" data-dv-field="${esc(f.path)}" title="${esc(f.type)} · doc_values: true">${esc(f.path)} <small>${esc(f.type)}</small></button>`).join('')}</div>`
       : '<p class="warning">No doc_values-enabled fields were found in the mapping.</p>'
-    const endpoint=`/${res.index}/_search`
-    const curlCmd=`curl -s -X GET "http://localhost:9200${endpoint}" -H "Content-Type: application/json" -d '${res.query}'`
-    const queryBox=`<details class="dv-query" open><summary class="dv-query-bar"><span class="http-method">GET</span><code class="dv-endpoint">${esc(endpoint)}</code><span class="dv-query-actions"><button type="button" class="control" data-copy-curl>Copy cURL</button><button type="button" class="control" data-copy-query>Copy JSON</button></span></summary><pre class="dv-code">${highlightJSON(res.query)}</pre></details>`
+    const {command:curlCmd,endpointPath,isTemplate}=buildDocValuesCurl(res)
+    const curlLabel=isTemplate?'Copy cURL template':'Copy cURL'
+    const queryBox=`<details class="dv-query" open><summary class="dv-query-bar"><span class="http-method">GET</span><code class="dv-endpoint">${esc(endpointPath)}</code><span class="dv-query-actions"><button type="button" class="control" data-copy-curl>${curlLabel}</button><button type="button" class="control" data-copy-query>Copy JSON</button></span></summary><pre class="dv-code">${highlightJSON(res.query)}</pre></details>`
     const missingHint=!res.source_enabled
       ? '<p class="dv-hint">This index has <code>_source</code> disabled. Only fields stored with <code>doc_values</code> (above) can be retrieved via <code>docvalue_fields</code>.</p>'
       : ''
@@ -193,7 +221,7 @@ function docvalues(ctx) {
       if (e.target.closest('[data-copy-curl]')) {
         e.preventDefault()
         e.stopPropagation()
-        copyText(curlCmd).then(ok=>tell(ok?'cURL command copied to clipboard.':'Clipboard unavailable — select and copy manually.',!ok))
+        copyText(curlCmd).then(ok=>tell(ok?(isTemplate?'cURL template copied to clipboard.':'cURL command copied to clipboard.'):'Clipboard unavailable — select and copy manually.',!ok))
         return
       }
     }

@@ -387,3 +387,60 @@ test('recurring report switches grouping without accepting stale results',async(
   await change('#query-cpu','95')
   assert.match(text('#recurring-list'),/history unavailable/)
 })
+
+test('recurring validation error clears after manual fix and Include all CPU levels',async()=>{
+  reply('recurring-queries',{HighSamples:2,CapturedSamples:2,MinCPU:50,Rows:[]})
+  await tool('recurring-queries')
+  await change('#query-cpu','101')
+  assert.match(text('.tool-status'),/between 0 and 100/)
+  await change('#query-cpu','50')
+  assert.equal(text('.tool-status'),'')
+  await change('#query-cpu','101')
+  assert.match(text('.tool-status'),/between 0 and 100/)
+  await click('[data-all-cpu]')
+  assert.equal(text('.tool-status'),'')
+})
+
+test('docvalues viewer preserves apostrophes and escaped characters verbatim',async()=>{
+  const query=JSON.stringify({size:5,_source:false,docvalue_fields:["owner's_name","path\\to\"key"]},null,2)
+  reply('session',{DefaultIndex:'orders'})
+  reply('docvalues',{
+    index:'orders',
+    endpoint:'http://127.0.0.1:19200',
+    source_enabled:false,
+    total_hits:1,
+    available_fields:[{path:"owner's_name",type:'keyword',doc_values:true}],
+    selected_fields:["owner's_name"],
+    documents:[{id:'1',fields:{"owner's_name":['alice']}}],
+    query
+  })
+  await tool('docvalues')
+  assert.equal(get('.dv-code').textContent,query)
+  assert.match(text('[data-copy-curl]'),/^Copy cURL$/)
+})
+
+test('distribution distinguishes failed allocation requests from empty successful results',async()=>{
+  const failed=snapshot(1,at)
+  failed.Health.Status='red'
+  failed.Health.UnassignedShards=2
+  failed.Shards=[]
+  failed.Unavailable=['shard allocation']
+  openTools('distribution',{alias:'failed',id:0,label:'Failed',data:model(failed)})
+  await settle()
+  assert.match(text('#dist-stats'),/Unavailable/)
+  assert.match(text('#dist-stats'),/Unknown/)
+  assert.match(text('#dist-stats'),/Unassigned \(cluster-wide\)/)
+  assert.doesNotMatch(text('#dist-stats'),/100%/)
+
+  const empty=snapshot(1,at)
+  empty.Health.Status='green'
+  empty.Health.UnassignedShards=0
+  empty.Shards=[]
+  empty.Unavailable=[]
+  openTools('distribution',{alias:'empty',id:0,label:'Empty',data:model(empty)})
+  await settle()
+  assert.match(text('#dist-stats'),/Min \/ max/)
+  assert.match(text('#dist-stats'),/—/)
+  assert.doesNotMatch(text('#dist-stats'),/100%/)
+  assert.match(text('#dist-stats'),/Unplaced copies/)
+})

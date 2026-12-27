@@ -39,6 +39,7 @@ export function diagnostics(ctx) {
 
 function distribution(target,m,ctx={}) {
   const b=m.cluster.raw.Balance
+  const allocationUnavailable=(m.cluster.raw.Unavailable || []).includes('shard allocation')
   const nodes=m.nodes.filter(n=>n.groups.includes('data') || n.shards.length)
   let includeSystem=getIncludeSystem()
   let issueFilter=['all','unplaced','stacked','gaps'].includes(ctx.selection?.distFilter)?ctx.selection.distFilter:'all'
@@ -78,6 +79,18 @@ function distribution(target,m,ctx={}) {
   const statsBox=target.querySelector('#dist-stats')
 
   function renderTop() {
+    if (allocationUnavailable) {
+      const unassigned=m.cluster.raw.Health?.UnassignedShards
+      const unassignedTone=unassigned?(m.cluster.raw.Health.Status==='red'?'danger':'warning'):''
+      statsBox.innerHTML=stats([
+        ['Allocation data','Unavailable','warning'],
+        ['Min / max','Unknown','warning'],
+        ['Unassigned (cluster-wide)',number(unassigned),unassignedTone]
+      ])+info(['Shard allocation data is unavailable; per-node shard loads, balance ratio, and unplaced index breakdown cannot be calculated.'])
+      grid(target.querySelector('#node-dist'),['Node','IP','Indices','Primaries','Replicas','Shards','Store','Disk used'],nodes.map(n=>
+        [resource(n),n.raw.IP,'—','—','—','—',quantity(n.activity?.StoreBytes,bytes),quantity(n.disk,percent,metricTone('disk',n.disk,m.point.thresholds))]))
+      return
+    }
     const shards=activeShards()
     const missing=shards.filter(s=>!s.node)
     const nodeShards=n=>includeSystem?n.shards:n.shards.filter(s=>!system(m,s.index))
@@ -85,12 +98,12 @@ function distribution(target,m,ctx={}) {
     const nodeIndices=n=>new Set(nodeShards(n).map(s=>s.index.name)).size
     const loads=nodes.map(n=>({name:n.name,count:nodeShards(n).length})).sort((a,b)=>b.count-a.count)
     const most=loads[0], least=loads[loads.length-1]
-    const ratioVal=most && most.count>0 ? (least.count/most.count)*100 : 100
+    const ratioVal=most && most.count>0 ? (least.count/most.count)*100 : null
     const scopeLabel=includeSystem?'all indices':'user indices'
     statsBox.innerHTML=(most?stats([
       [`Most loaded (${scopeLabel})`,`${most.name} · ${most.count}`],
       [`Least loaded (${scopeLabel})`,`${least.name} · ${least.count}`],
-      ['Min / max',percent(ratioVal)],
+      ['Min / max',ratioVal==null?'—':percent(ratioVal)],
       ['Unplaced copies',number(missing.length),missing.some(s=>s.type==='Primary')?'danger':missing.length?'warning':'']
     ])+(b && !b.IsBalanced && includeSystem?info([b.Recommendation]):''):'')
     grid(target.querySelector('#node-dist'),['Node','IP','Indices','Primaries','Replicas','Shards','Store','Disk used'],nodes.map(n=>{
@@ -173,12 +186,16 @@ function distribution(target,m,ctx={}) {
     summaryBtn.textContent=showSummary?'Hide summary':'Summarize'
     if (!showSummary) return
     const tips=[]
-    if (data.idleNodes.length>0) tips.push(`${number(data.idleNodes.length)} node(s) hold 0 shards (${data.idleNodes.map(x=>x.name).join(', ')}). Check node roles, disk watermarks, or allocation awareness.`)
-    if (data.unplacedTotal>0) tips.push(`${number(data.unplacedTotal)} shard copies are unplaced. Check node availability, disk watermarks, or replica count.`)
-    if (data.stackedCells>0) tips.push(`${number(data.stackedCells)} node cell(s) hold 2+ shards of the same index. Consider rebalancing or checking shards-per-node settings.`)
-    if (data.gapCells>0 && nodes.length>1) tips.push(`${number(data.gapCells)} empty slot(s) found across ${nodes.length} data nodes (some indices have no copy on one or more nodes).`)
-    if (data.skew>1 && nodes.length>1) tips.push(`Shard load skew is ${number(data.skew)} between the busiest and least-loaded node.`)
-    if (!tips.length) tips.push('Distribution looks balanced with no idle nodes, unplaced copies, gaps, or stacked cells for this filter.')
+    if (allocationUnavailable) {
+      tips.push('Shard allocation data is unavailable. Summary counts cannot be calculated until allocation data loads.')
+    } else {
+      if (data.idleNodes.length>0) tips.push(`${number(data.idleNodes.length)} node(s) hold 0 shards (${data.idleNodes.map(x=>x.name).join(', ')}). Check node roles, disk watermarks, or allocation awareness.`)
+      if (data.unplacedTotal>0) tips.push(`${number(data.unplacedTotal)} shard copies are unplaced. Check node availability, disk watermarks, or replica count.`)
+      if (data.stackedCells>0) tips.push(`${number(data.stackedCells)} node cell(s) hold 2+ shards of the same index. Consider rebalancing or checking shards-per-node settings.`)
+      if (data.gapCells>0 && nodes.length>1) tips.push(`${number(data.gapCells)} empty slot(s) found across ${nodes.length} data nodes (some indices have no copy on one or more nodes).`)
+      if (data.skew>1 && nodes.length>1) tips.push(`Shard load skew is ${number(data.skew)} between the busiest and least-loaded node.`)
+      if (!tips.length) tips.push('Distribution looks balanced with no idle nodes, unplaced copies, gaps, or stacked cells for this filter.')
+    }
     const section=(title,items)=>items.length?`<div class="dist-summary-group"><h4>${title}</h4><ul>${items.map(x=>`<li>${x}</li>`).join('')}</ul></div>`:''
     const mdLines=[
       `### Shard distribution summary (${m.cluster.raw.Health.ClusterName})`,
@@ -212,6 +229,12 @@ function distribution(target,m,ctx={}) {
 
   function matrix() {
     renderTop()
+    if (allocationUnavailable) {
+      target.querySelector('#matrix').innerHTML=info(['Shard allocation matrix is unavailable because the shard allocation request failed.'])
+      renderSummary(compute())
+      target.querySelectorAll('[data-dist-filter]').forEach(btn=>btn.classList.toggle('active',btn.dataset.distFilter===issueFilter))
+      return
+    }
     const data=compute()
     const nodeHeaders=nodes.map(n=>{
       const ns=includeSystem?n.shards:n.shards.filter(s=>!system(m,s.index))

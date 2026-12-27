@@ -414,7 +414,8 @@ test('docvalues viewer preserves apostrophes and escaped characters verbatim',as
     documents:[{id:'1',fields:{"owner's_name":['alice']}}],
     query
   })
-  await tool('docvalues')
+  openTools('docvalues',workspace(),'',async()=>sample(0))
+  await settle()
   assert.equal(get('.dv-code').textContent,query)
   assert.match(text('[data-copy-curl]'),/^Copy cURL$/)
 })

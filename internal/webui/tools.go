@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -133,6 +134,24 @@ func validIndex(name string) bool {
 	return validPart(name) && !strings.ContainsAny(name, "*,: ") && !strings.HasPrefix(name, "_")
 }
 
+type docValuesResult struct {
+	*services.DocValueSample
+	Endpoint string `json:"endpoint,omitempty"`
+}
+
+func credentialFreeEndpoint(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	clean := &url.URL{
+		Scheme: u.Scheme,
+		Host:   u.Host,
+		Path:   strings.TrimRight(u.Path, "/"),
+	}
+	return clean.String()
+}
+
 func (s *toolServer) run(ctx context.Context, list *catalog, action string, q toolRequest) (any, error) {
 	if action == defaults {
 		return calculator.DefaultFields(), nil
@@ -166,7 +185,15 @@ func (s *toolServer) run(ctx context.Context, list *catalog, action string, q to
 	if action == ping {
 		return monitor.Ping(ctx, c.Client)
 	}
-	return runClusterTool(ctx, elastic.NewClientWrapper(c.Client), action, q)
+	res, err := runClusterTool(ctx, elastic.NewClientWrapper(c.Client), action, q)
+	if err != nil || action != docValues {
+		return res, err
+	}
+	sample, ok := res.(*services.DocValueSample)
+	if !ok {
+		return res, nil
+	}
+	return docValuesResult{DocValueSample: sample, Endpoint: credentialFreeEndpoint(c.Host)}, nil
 }
 
 func runClusterTool(ctx context.Context, client interfaces.ElasticClient, action string, q toolRequest) (any, error) {

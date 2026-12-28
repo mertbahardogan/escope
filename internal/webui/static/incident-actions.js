@@ -41,7 +41,7 @@ export async function incidentActions(ctx) {
       ${box('Live index action',
         group(
           choose('inc-index','Index or alias',selectOptions(initial.targets),defaultIdx),
-          `<button type="button" id="inc-sys-toggle" class="control sys-toggle" aria-pressed="${includeSystem}"><span class="sys-dot" aria-hidden="true"></span>Include system indices</button>` +
+          `<button type="button" id="inc-sys-toggle" class="control sys-toggle" aria-pressed="${includeSystem}" aria-label="Include system indices" title="Include system indices"><span>System indices</span><span class="sys-dot" aria-hidden="true"></span></button>` +
           action('inc-load','Load current')
         ) +
         `<div id="inc-current"></div>` +

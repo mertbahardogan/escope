@@ -208,7 +208,8 @@ function edge(tone,x,y,color) {
 }
 
 export function graphLayout(count,width,height,fleet=false,forecast=false,pressure=true,cardHeight=0) {
-  const w=Math.max(width-32,1),h=Math.max(height-144,1)
+  const topReserve=fleet?184:188
+  const w=Math.max(width-32,1),h=Math.max(height-topReserve,1)
   const dense=count>radialLimit && !fleet
   const cellW=fleet?(width<stackedWidth?304:368):dense?216:188
   const vertical=width<stackedWidth && count<=2
@@ -254,7 +255,7 @@ export function drawGraph(m, focus, filters, metric, trail) {
   const hasPressure=all.some(item=>item.pressure)
   const {positions,scale,dense}=graphLayout(all.length,w,h,false,false,hasPressure)
   fitScale=scale
-  const lift=dense?0:hasPressure?36:18
+  const lift=dense?0:hasPressure?18:0
   const [dx,dy]=all.length===1?positions[0].map(v=>-v/2):[0,0]
   let links = '', buttons = ''
   all.forEach((item, i) => {
@@ -268,7 +269,7 @@ export function drawGraph(m, focus, filters, metric, trail) {
   const active=document.activeElement.closest('.vertex')?.dataset.key
   const pressure=document.activeElement.dataset.pressure
   const projection=document.activeElement.hasAttribute('data-projection')?'[data-projection]':''
-  $('scene').innerHTML = `<div class="origin${dense?' dense':''}${hasPressure && w<stackedWidth && all.length<=2?' stacked-nodes':''}" style="left:calc(50% + ${dx}px);top:calc(50% + ${dy-lift*scale}px);transform:scale(${scale})">
+  $('scene').innerHTML = `<div class="origin${dense?' dense':''}${hasPressure && w<stackedWidth && all.length<=2?' stacked-nodes':''}" style="left:calc(50% + ${dx}px);top:calc(50% + ${dy-lift*scale+24}px);transform:scale(${scale})">
     <svg class="edges" aria-hidden="true">${links}</svg>${buttons}${vertex(center,metric,0,0,heat,true)}
     ${all.length ? '' : `<span class="empty">${focus.kind === 'node' ? 'No shards assigned to this node' : focus.kind==='cluster' && filters.layer==='nodes' ? 'No matching nodes · Change roles in Filters' : 'No matching resources'}</span>`}</div>`
   if (active) {
@@ -294,8 +295,7 @@ export function drawGraph(m, focus, filters, metric, trail) {
     <button class="crumb-pill" data-tool="threads">${icon('cpu',13)}Hot threads</button>
   </div>`
   $('crumbs').innerHTML = `<div class="crumb-trail">
-    <button class="crumb-step" data-cluster="all" title="Back to all clusters">${icon('back',13)}All clusters</button>
-    ${icon('right',12)}${clusterCrumb}${trailSteps}${currentCrumb}
+    ${clusterCrumb}${trailSteps}${currentCrumb}
   </div>${incidentBar}`
   const kinds = focus.kind === 'cluster' && filters.layer === 'nodes' ?
     Object.entries(roles).filter(([r]) => all.some(n => n.role === r)) :
@@ -415,7 +415,7 @@ export function drawOverview(m, status, metric) {
   fitScale=scale
   const [dx,dy]=positions.length===1?positions[0].map(v=>-v/2):[0,0]
   origin.style.left=`calc(50% + ${dx}px)`
-  origin.style.top=`calc(50% + ${dy}px)`
+  origin.style.top=`calc(50% + ${dy+28}px)`
   origin.querySelector('.overview-hub').style.setProperty('--fit',Math.min(1,scale*(stacked?.85:1)))
   origin.querySelector('.edges').innerHTML=cards.map((card,i)=>{
     const [x,y]=positions[i]

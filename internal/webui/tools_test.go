@@ -298,3 +298,60 @@ func TestRecurringQueriesFromBrowserHistory(t *testing.T) {
 	q.QueryHistory = make(monitor.JVMHistory, constants.JVMHistoryLimit+1)
 	post(t, app, constants.RecurringQueriesMetric, q, http.StatusBadRequest)
 }
+
+func TestCredentialFreeEndpointAndDocValues(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{"https://user:secret@east.example:19200/es/?foo=bar#frag", "https://east.example:19200/es"},
+		{"http://west.example:19201/", "http://west.example:19201"},
+		{"not-a-url", ""},
+		{"", ""},
+	} {
+		if got := credentialFreeEndpoint(tc.raw); got != tc.want {
+			t.Errorf("credentialFreeEndpoint(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	es := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		switch r.URL.Path {
+		case "/orders/_mapping", "/prefix-a/orders/_mapping":
+			_, _ = io.WriteString(w, `{"orders":{"mappings":{"_source":{"enabled":false},"properties":{"status":{"type":"keyword"}}}}}`)
+		case "/orders/_search", "/prefix-a/orders/_search":
+			_, _ = io.WriteString(w, `{"hits":{"total":{"value":1},"hits":[{"_id":"1","fields":{"status":["ok"]}}]}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer es.Close()
+
+	c1 := SavedCluster("east", config.ConnectionConfig{Host: es.URL + "/prefix-a/", Username: "private-a", Password: "private-password-a", Secure: true})
+	c1.Host = strings.Replace(es.URL, "://", "://private-a:private-password-a@", 1) + "/prefix-a/?q=1#frag"
+	c2 := SavedCluster("west", config.ConnectionConfig{Host: es.URL})
+	app := Handler([]Cluster{c1, c2}, time.Second, constants.WebHost, Access{})
+
+	for _, tc := range []struct {
+		cluster int
+		want    string
+	}{
+		{0, es.URL + "/prefix-a"},
+		{1, es.URL},
+	} {
+		raw := post(t, app, docValues, toolRequest{Cluster: tc.cluster, Index: "orders", Size: 5}, http.StatusOK)
+		var got struct {
+			Endpoint string `json:"endpoint"`
+			Index    string `json:"index"`
+		}
+		if err := json.Unmarshal([]byte(raw), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Endpoint != tc.want {
+			t.Errorf("cluster %d endpoint = %q, want %q", tc.cluster, got.Endpoint, tc.want)
+		}
+		if got.Index != "orders" {
+			t.Errorf("cluster %d index = %q, want orders", tc.cluster, got.Index)
+		}
+	}
+}

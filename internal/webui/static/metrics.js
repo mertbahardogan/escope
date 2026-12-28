@@ -40,18 +40,33 @@ export function sparkline(key, points, large=false) {
   const alert=large && showLimit && high>ceiling
   const gradient=alert?`<linearGradient id="plot-colors" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="0" y2="${threshold}">
     ${criticalStops}<stop offset="100%" stop-color="${color}"/><stop offset="100%" stop-color="currentColor"/></linearGradient>`:''
+  const deltas=[]
+  for (let i=1;i<points.length;i++) {
+    const dt=points[i].at-points[i-1].at
+    if (dt>0) deltas.push(dt)
+  }
+  deltas.sort((a,b)=>a-b)
+  const mid=Math.floor(deltas.length/2)
+  const typicalStep=deltas.length?(deltas.length%2?deltas[mid]:(deltas[mid-1]+deltas[mid])/2):0
+  const maxGap=typicalStep>0?Math.max(typicalStep*3,180000):0
+  const hasBreak=(prev,curr)=>Boolean(curr?.afterOutage) || Boolean(maxGap && prev && curr && curr.at-prev.at>maxGap)
   const dots=[], path=[]
   let connected=false
+  let prevPoint=null
   for (const [i,p] of points.entries()) {
     if (!Number.isFinite(p[key])) {
       connected=false
+      prevPoint=p
       continue
     }
+    if (hasBreak(prevPoint,p)) connected=false
     const x=(duration ? (p.at-start)*w/duration : w).toFixed(1)
     const height=y(p[key])
     path.push(`${connected?'L':'M'}${x} ${height}`)
-    if (!Number.isFinite(points[i+1]?.[key])) dots.push(`<circle cx="${x}" cy="${height}" r="3" fill="${chartTone(key,p)==='red'?'var(--red)':showLimit && chartTone(key,p)?color:'currentColor'}"/>`)
+    const next=points[i+1]
+    if (!Number.isFinite(next?.[key]) || hasBreak(p,next)) dots.push(`<circle cx="${x}" cy="${height}" r="3" fill="${chartTone(key,p)==='red'?'var(--red)':showLimit && chartTone(key,p)?color:'currentColor'}"/>`)
     connected=true
+    prevPoint=p
   }
   return `<svg class="spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">
     ${gradient}${limit}${criticalLine}<path d="${path.join(' ')}" vector-effect="non-scaling-stroke" fill="none" stroke="${alert?'url(#plot-colors)':'currentColor'}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
@@ -139,11 +154,13 @@ export function largeChart(key, points, scope, forecast) {
   }).join('')
   const recentTable=`<div class="chart-recent"><div class="chart-recent-head">Recent samples (${sampleCount(values.length)} total) · 24h retention</div>
     <div class="table-wrap key-table"><table><thead><tr><th>Time</th><th>Value</th><th>Delta</th><th>Source</th></tr></thead><tbody>${recentRows}</tbody></table></div></div>`
+  const sameDay=new Date(points[0].at).toDateString()===new Date(last.at).toDateString()
+  const tickFmt=ms=>sameDay?time(ms):new Date(ms).toLocaleString('en-GB',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})
   const plotHTML=valid.length<2
     ? `<p class="chart-waiting">Collecting samples — at least 2 readings are needed to draw the chart.</p>`
     : `<div class="large ${color}"><output class="measure ${chartTone(key,last)}">${esc(reading(key,last))}</output>
       <div id="plot" tabindex="0" role="slider" aria-label="${label} samples" aria-valuemin="1" aria-valuemax="${points.length}" aria-valuenow="${points.length}" aria-valuetext="${esc(reading(key,last))}">${sparkline(key,points,true)}<i></i></div></div>
-    <div class="ticks"><span>${time(points[0].at)}</span><span>${time(last.at)}</span></div>`
+    <div class="ticks"><span>${tickFmt(points[0].at)}</span><span>${tickFmt(last.at)}</span></div>`
   return `<div class="chart-head"><h2>${label}</h2><label class="control chart-range">${select('Time range',{'0':'All (24h)','5':'Last 5m','15':'Last 15m','60':'Last 1h','360':'Last 6h','1440':'Last 24h'},'0')}</label></div>${summaryStats}${detail}${breaches}${prediction}${plotHTML}${recentTable}`
 }
 
@@ -371,13 +388,18 @@ export function explorer(m, points, state) {
     if (state.scope==='system') return m[k].filter(isSys).length
     return includeSys?m[k].length:m[k].filter(r=>!isSys(r)).length
   }
+  const hasToolbar = state.tab !== 'overview'
+  const toolbar = hasToolbar ? `<div class="table-toolbar">
+    <input type="search" id="table-query" aria-label="Filter table" placeholder="Filter ${state.tab==='caches'?'nodes':state.tab}..." value="${esc(state.query)}">
+    <div class="table-toolbar-actions">
+      ${['indices','shards'].includes(state.tab) ? `<button type="button" id="index-scope" class="control sys-toggle" aria-pressed="${includeSys}" aria-label="Include system indices" title="Include system indices"><span>System indices</span><span class="sys-dot" aria-hidden="true"></span></button>` : ''}
+      ${['nodes','shards'].includes(state.tab) ? `<button type="button" class="control dist-jump" data-tool="distribution">Distribution map</button>` : ''}
+    </div>
+  </div>` : ''
   return `<h1>Metrics</h1><div class="charts">${charts(points,'overview')}</div>
     <div class="tabs">${metricTabs.map(k => {
       const n=tabCount(k)
       return `<button class="${state.tab === k ? 'active' : ''}" aria-pressed="${state.tab===k}" data-table="${k}">${title(k)}${n!=null ? `<span> · ${number(n)}</span>` : ''}</button>`
-    }).join('')}
-    ${['indices','shards'].includes(state.tab) ? `<button type="button" id="index-scope" class="control sys-toggle" aria-pressed="${includeSys}"><span class="sys-dot" aria-hidden="true"></span>Include system indices</button>` : ''}
-    ${['nodes','shards'].includes(state.tab) ? `<button type="button" class="control dist-jump" data-tool="distribution">Distribution map</button>` : ''}
-    ${state.tab === 'overview' ? '' : `<input type="search" id="table-query" aria-label="Filter table" placeholder="Filter ${state.tab==='caches'?'nodes':state.tab}..." value="${esc(state.query)}">`}</div>
+    }).join('')}</div>${toolbar}
     <div id="table">${table(m,state)}</div>`
 }
